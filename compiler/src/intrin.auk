@@ -121,6 +121,22 @@ pub fn rt_inline(g: var codegen.Gen, sym: str, args: [mir.Ex], ret: mir.MTy): co
     }
     return codegen.V.S(elem_addr(g, a, i, sz))
   }
+  if sym == "auk_arr_set" && n == 4 && is_int(args[1]) && !scalar_elem(&g, args[2]) {
+    // a struct or tuple without references: stored with a constant-size copy
+    let (et, size) = plain_agg(&g, args[2]) else return none
+    let vals = eval_args(&g, args)
+    let (pa, i, ep) = (vals[0], vals[1], vals[2])
+    let (a, slow, done) = unique_list(&g, pa)
+    let len = codegen.load_ty(g, g.t_i64, codegen.gep(g, a, ARR_LEN))
+    let inr = llvm.builder.build_icmp(g.b, llvm.INT_ULT, i, len, "")
+    let st = codegen.new_block(g, "set.store")
+    llvm.builder.build_cond_br(g.b, likely(g, inr), st, slow)
+    codegen.switch_to(&g, st)
+    let at = elem_addr(g, a, i, llvm.values.const_int(g.t_i64, size, 0))
+    codegen.copy(&g, at, ep, et)
+    slow_and_join(&g, slow, done, sym, args, vals, ret)
+    return codegen.V.Nil
+  }
   if sym == "auk_arr_set" && n == 4 && is_int(args[1]) {
     let (s, size) = plain_elem(&g, args[2]) else return none
     let vals = eval_args(&g, args)
@@ -154,6 +170,25 @@ pub fn rt_inline(g: var codegen.Gen, sym: str, args: [mir.Ex], ret: mir.MTy): co
     let phi = llvm.builder.build_phi(g.b, g.t_ptr, "")
     llvm.values.add_incoming(phi, [data, r], [fast_end, slow_end])
     return codegen.V.S(phi)
+  }
+  if sym == "auk_arr_push" && n == 2 && !scalar_elem(&g, args[1]) {
+    // a struct or tuple without references: stored with a constant-size copy
+    let (et, size) = plain_agg(&g, args[1]) else return none
+    let vals = eval_args(&g, args)
+    let (pa, ep) = (vals[0], vals[1])
+    let (a, slow, done) = unique_list(&g, pa)
+    let len = codegen.load_ty(g, g.t_i64, codegen.gep(g, a, ARR_LEN))
+    let cap = codegen.load_ty(g, g.t_i64, codegen.gep(g, a, ARR_CAP))
+    let room = llvm.builder.build_icmp(g.b, llvm.INT_SLT, len, cap, "")
+    let st = codegen.new_block(g, "push.store")
+    llvm.builder.build_cond_br(g.b, likely(g, room), st, slow)
+    codegen.switch_to(&g, st)
+    let at = elem_addr(g, a, len, llvm.values.const_int(g.t_i64, size, 0))
+    codegen.copy(&g, at, ep, et)
+    let n1 = llvm.builder.build_add(g.b, len, llvm.values.const_int(g.t_i64, 1, 0), "")
+    codegen.store(g, n1, codegen.gep(g, a, ARR_LEN))
+    slow_and_join(&g, slow, done, sym, args, vals, ret)
+    return codegen.V.Nil
   }
   if sym == "auk_arr_push" && n == 2 {
     let (s, size) = plain_elem(&g, args[1]) else return none
@@ -219,6 +254,34 @@ pub fn rt_inline(g: var codegen.Gen, sym: str, args: [mir.Ex], ret: mir.MTy): co
 
 /// The scalar type and size of a list element passed as `(void *)&v`, if it holds no
 /// references (no retain/release needed: storing it is a plain store).
+/// An element passed as `(void *)&v` that holds no references, of any size: its type and size
+/// (stored with a constant-size copy).
+fn plain_agg(g: var codegen.Gen, e: mir.Ex): (mir.MTy, int)? {
+  let ety = match e.k {
+    Cast(x) => x.ty
+    _ => e.ty
+  }
+  let et = match ety {
+    Ptr(t) => t
+    _ => return none
+  }
+  match et {
+    D(d) => {
+      var rc: {types.Ty: bool} = {}
+      if mir.types.needs_rc(g.lay.info, &rc, d) { return none }
+    }
+    _ => return none
+  }
+  let size = codegen.lay(&g, et).size
+  if size <= 0 || size > 64 { return none }
+  (et, size)
+}
+
+fn scalar_elem(g: var codegen.Gen, e: mir.Ex): bool = match plain_elem(&g, e) {
+  some(_) => true
+  none => false
+}
+
 fn plain_elem(g: var codegen.Gen, e: mir.Ex): (llvm.Type, int)? {
   let ety = match e.k {
     Cast(x) => x.ty
