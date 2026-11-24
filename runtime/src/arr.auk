@@ -1202,6 +1202,9 @@ pub export fn auk_arr_show(a: raw.Ptr<abi.Arr>): raw.Ptr<abi.Str> uses raw, ffi 
 }
 
 export fn auk_arr_join(a: raw.Ptr<abi.Arr>, sep: raw.Ptr<abi.Str>): raw.Ptr<abi.Str> uses raw, ffi {
+  if !a.is_null() && a.ops.int() == str.ops_str().int() {
+    return str.join_strs(raw.cast(a.data), a.len, sep)
+  }
   var b = abi.StrBuf {}
   let pb = raw.addr_of(&b)
   var i: i64 = 0

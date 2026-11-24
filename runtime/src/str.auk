@@ -299,6 +299,44 @@ pub export fn auk_sb_char(b: raw.Ptr<abi.StrBuf>, c: u32) uses raw, ffi {
   auk_sb_bytes(b, p, i64(n))
 }
 
+/// `xs.join(sep)` of a list of strings: the result sized first, then each part copied once
+/// (no builder growing, no final copy, no UTF-8 scan: the parts are valid, and their lengths in
+/// chars and ASCII-ness add up).
+pub fn join_strs(ps: raw.Ptr<raw.Ptr<abi.Str>>, n: i64, sep: raw.Ptr<abi.Str>): raw.Ptr<abi.Str> uses raw, ffi {
+  let sn = slen(sep)
+  var bytes: i64 = if n > 1 { sn * (n - 1) } else { 0 }
+  var chars: i64 = if n > 1 { auk_str_len(sep) * (n - 1) } else { 0 }
+  var ascii = n < 2 || is_ascii(sep)
+  var i: i64 = 0
+  while i < n {
+    let x = ps.at(i)
+    bytes += slen(x)
+    chars += auk_str_len(x)
+    ascii = ascii && is_ascii(x)
+    i += 1
+  }
+  let s: raw.Ptr<abi.Str> = raw.cast(rc.auk__alloc_nz(raw.size_of<abi.Str>() + usize(bytes) + 1, abi.K_STR))
+  var d = s.data
+  let sp = sdata(sep)
+  i = 0
+  while i < n {
+    if i != 0 {
+      copy_bytes(d, sp, sn)
+      d = d.offset(sn)
+    }
+    let x = ps.at(i)
+    let xn = slen(x)
+    copy_bytes(d, sdata(x), xn)
+    d = d.offset(xn)
+    i += 1
+  }
+  s.data.at(bytes) = 0
+  s.len_bytes = bytes
+  s.len_chars = chars
+  s.is_ascii = ascii
+  s
+}
+
 pub inline export fn auk_sb_finish(b: raw.Ptr<abi.StrBuf>): raw.Ptr<abi.Str> uses raw, ffi {
   let s = auk_str_from_bytes(sb_data(b), b.len)
   auk_sb_free(b)
