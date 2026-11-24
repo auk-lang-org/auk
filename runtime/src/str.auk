@@ -93,6 +93,12 @@ fn utf8_valid(s: raw.Ptr<u8>, n: i64, chars: raw.Ptr<i64>, ascii: raw.Ptr<bool>)
   var count: i64 = 0
   var all_ascii = true
   while i < n {
+    // eight ASCII bytes at a time (most text)
+    if i + 8 <= n && (word8(s.offset(i)) & 0x8080808080808080) == 0 {
+      i += 8
+      count += 8
+      continue
+    }
     let c = s.at(i)
     if c < 0x80 {
       i += 1
