@@ -9,8 +9,9 @@
 /// value, so the C layout is decided only in `mir.layout`.
 ///
 /// # Calling conventions
-/// - `Abi.Auk` (called only by generated code): aggregates by pointer, an aggregate result
-///   through a leading `noalias` result pointer. An aggregate parameter the callee never writes
+/// - `Abi.Auk` (called only by generated code): aggregates by pointer; an aggregate result of
+///   up to 32 bytes in registers (`[n x i64]`, `reg_words`), a larger one through a leading
+///   `noalias` result pointer. An aggregate parameter the callee never writes
 ///   or takes the address of is marked `noalias readonly` and read in place; the caller then
 ///   passes a pointer to memory nothing else can reach during the call (an unaddressed local or a
 ///   fresh temporary). A written one is copied on entry.
@@ -264,6 +265,18 @@ pub fn offset(g: var Gen, t: mir.MTy, s: mir.Sel): int = mir.layout.offset(&g.la
 
 pub fn is_agg(g: Gen, t: mir.MTy): bool = mir.layout.is_agg(g.lay, t)
 
+/// A generated (`Abi.Auk`) function's aggregate result of up to 32 bytes comes back in
+/// registers, as `[n x i64]` (AArch64 and x86-64 return it in x0–x3 / rax, rdx, ...; LLVM
+/// demotes it to memory where it doesn't fit): the number of words, or none for a result
+/// through a leading result pointer.
+pub fn reg_words(g: var Gen, t: mir.MTy): int? {
+  if !is_agg(g, t) { return none }
+  let n = mir.layout.align_up(max(lay(&g, t).size, 1), 8) / 8
+  if n <= 4 { some(n) } else { none }
+}
+
+fn reg_ty(g: Gen, n: int): llvm.Type uses ffi = llvm.ir.array_type2(g.t_i64, n)
+
 // ---- types and signatures ----
 
 pub fn lt(g: Gen, s: mir.layout.Sc): llvm.Type = match s {
@@ -440,10 +453,13 @@ pub fn c_sig_var(
 
 /// A generated function's own signature: aggregates by pointer, a leading result pointer.
 /// `inplace`: which parameters are read in place (`noalias readonly`), if known.
-pub fn auk_sig(g: Gen, params: [mir.MTy], ret: mir.MTy, inplace: [bool]?): Sig uses ffi {
+pub fn auk_sig(g: var Gen, params: [mir.MTy], ret: mir.MTy, inplace: [bool]?): Sig uses ffi {
   var ps: [llvm.Type] = []
   var attrs: [(int, llvm.Attribute)] = []
-  let rt = if is_agg(g, ret) {
+  let words = reg_words(&g, ret)
+  let rt = if words != none {
+    reg_ty(g, words!)
+  } else if is_agg(g, ret) {
     ps.push(g.t_ptr)
     attrs.push((1, enum_attr(g, "noalias")))
     g.t_void
@@ -472,7 +488,7 @@ fn func_sig(g: var Gen, fi: int): (Sig, [mir.layout.CPass], mir.layout.CPass) us
   let f = g.prog.funcs[fi]
   let ps = params_of(f)
   match f.abi {
-    Auk => (auk_sig(g, ps, f.ret, some(g.inplace[fi])), [], mir.layout.CPass.Nothing)
+    Auk => (auk_sig(&g, ps, f.ret, some(g.inplace[fi])), [], mir.layout.CPass.Nothing)
     C => c_sig(&g, ps, f.ret)
   }
 }
@@ -679,7 +695,7 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
   var k = 0
   match f.abi {
     Auk => {
-      if is_agg(g, f.ret) {
+      if is_agg(g, f.ret) && reg_words(&g, f.ret) == none {
         g.sret = llvm.values.get_param(fv, 0)
         k = 1
       }
@@ -827,7 +843,9 @@ fn ret_default(g: var Gen) uses ffi {
   let f = g.prog.funcs[g.fi]
   match scalar(g, f.ret) {
     some(t) => llvm.builder.build_ret(g.b, llvm.values.const_null(t))
-    none => if f.abi == mir.Abi.C && is_agg(g, f.ret) {
+    none => if f.abi == mir.Abi.Auk && reg_words(&g, f.ret) != none {
+      llvm.builder.build_ret(g.b, llvm.values.const_null(reg_ty(g, reg_words(&g, f.ret)!)))
+    } else if f.abi == mir.Abi.C && is_agg(g, f.ret) {
       let rp = cur_ret_sig(&g).1
       match rp {
         Words(_) | Hfa(_, _) => llvm.builder.build_ret(g.b, llvm.values.const_null(c_ret_ty(g, rp)))
@@ -1177,9 +1195,23 @@ fn ret(g: var Gen, e: mir.Ex?) uses ffi {
         let _ = llvm.builder.build_ret(g.b, agg)
       }
     }
-    none => {
-      copy(&g, g.sret!, src, f.ret)
-      let _ = llvm.builder.build_ret_void(g.b)
+    none => match if f.abi == mir.Abi.Auk { reg_words(&g, f.ret) } else { none } {
+      some(n) => {
+        // in registers: the words of the value (a size that isn't whole words goes through a
+        // temporary, whose memory is)
+        let from = if lay(&g, f.ret).size == n * 8 { src } else {
+          let t = temp(&g, f.ret)
+          copy(&g, t, src, f.ret)
+          t
+        }
+        let v = load_ty(g, reg_ty(g, n), from)
+        llvm.values.set_alignment(v, 8)
+        let _ = llvm.builder.build_ret(g.b, v)
+      }
+      none => {
+        copy(&g, g.sret!, src, f.ret)
+        let _ = llvm.builder.build_ret_void(g.b)
+      }
     }
   }
 }
@@ -1653,7 +1685,7 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
         let inplace = g.inplace[f]
         let (vals, out) = auk_args(&g, ps, args, func.ret, inplace)
         let c = build_call(&g, sig, target, vals)
-        auk_result(g, c, out, func.ret)
+        auk_result(&g, c, out, func.ret)
       }
       C => {
         let (_, pp, rp) = c_sig(&g, ps, func.ret)
@@ -1665,11 +1697,11 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
   }
   Indirect(code, ps) => {
     let cv = val(&g, code)
-    let sig = auk_sig(g, ps, ret, none)
+    let sig = auk_sig(&g, ps, ret, none)
     let nothing = ps.map(_ => false)
     let (vals, out) = auk_args(&g, ps, args, ret, nothing)
     let c = build_call(&g, sig, cv, vals)
-    auk_result(g, c, out, ret)
+    auk_result(&g, c, out, ret)
   }
   CPtr(code) => {
     let cv = val(&g, code)
@@ -1755,7 +1787,7 @@ fn auk_args(
 ): ([llvm.Value], llvm.Value?) uses ffi {
   var vals: [llvm.Value] = []
   var out: llvm.Value? = none
-  if is_agg(g, ret) {
+  if is_agg(g, ret) && reg_words(&g, ret) == none {
     let a = temp(&g, ret)
     vals.push(a)
     out = a
@@ -1797,10 +1829,17 @@ fn private_place(g: Gen, place: mir.Ex): bool {
   }
 }
 
-fn auk_result(g: Gen, c: llvm.Value, out: llvm.Value?, ret: mir.MTy): V {
+fn auk_result(g: var Gen, c: llvm.Value, out: llvm.Value?, ret: mir.MTy): V uses ffi {
   match out {
     some(a) => return V.M(a)
     none => {}
+  }
+  if reg_words(&g, ret) != none {
+    // came back in registers: into memory, as every aggregate value lives
+    let a = temp(&g, ret)
+    let st = llvm.builder.build_store(g.b, c, a)
+    llvm.values.set_alignment(st, 8)
+    return V.M(a)
   }
   if ret == mir.MTy.Void || scalar(g, ret) == none { V.Nil } else { V.S(c) }
 }
