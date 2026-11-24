@@ -3179,6 +3179,37 @@ fn append_lit(lw: var Lower, lv: Val, et: types.Ty, xs: [ast.Expr]): Val {
   a
 }
 
+/// The operands of a chain of string `+` (`a + b + c`, any grouping), in order.
+fn str_sum_parts(lw: var Lower, e: ast.Expr, out: var [ast.Expr]) {
+  match e.kind {
+    Binary(Add, l, r) when !lw.t.calls.contains(e.id) && lw.ty(e.id) is types.Ty.Str => {
+      lw.str_sum_parts(l, &out)
+      lw.str_sum_parts(r, &out)
+    }
+    _ => out.push(e)
+  }
+}
+
+/// `a + b + c ...` of strings: built four parts at a time (`auk_str_concat4`, a missing part
+/// NULL, the empty string), not one intermediate string per `+`.
+fn str_sum(lw: var Lower, xs: [ast.Expr]): Val {
+  var parts: [Val] = []
+  for i, x in xs {
+    let v = lw.settle(lw.expr(x), xs.skip(i + 1))
+    if v.is_never() { return val_never() }
+    parts.push(v)
+  }
+  var cs = parts.map(v => v.c)
+  var last = parts[0]
+  while cs.len() > 1 {
+    var four: [mir.Ex] = []
+    for k in 0..4 { four.push(cs.get(k) else mir.zero(ty_str())) }
+    last = lw.tmp(types.Ty.Str, mir.rt("auk_str_concat4", four, ty_str()))
+    cs = [last.c] + cs.skip(4)
+  }
+  last
+}
+
 fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): Val {
   match op {
     And | Or => {
@@ -3203,6 +3234,11 @@ fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): 
     _ => {}
   }
   if lw.t.calls.contains(e.id) { return lw.call(e, none, false) }
+  if op == ast.BinOp.Add && lw.ty(e.id) is types.Ty.Str {
+    var xs: [ast.Expr] = []
+    lw.str_sum_parts(e, &xs)
+    if xs.len() >= 3 { return lw.str_sum(xs) }
+  }
   let lv = lw.settle(lw.expr_borrow_if(l, lw.pure_read(r)), [r])
   if op == ast.BinOp.Add && !lv.is_never() {
     match (lv.ty, r.kind) {

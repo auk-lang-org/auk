@@ -549,6 +549,25 @@ pub inline export fn auk_str_concat(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>): r
   s
 }
 
+/// a + b + c (+ d): one string, no intermediate ones (the compiler lowers a chain of `+` to it).
+pub export fn auk_str_concat4(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>, c: raw.Ptr<abi.Str>, d: raw.Ptr<abi.Str>): raw.Ptr<abi.Str> uses raw, ffi {
+  let na = slen(a)
+  let nb = slen(b)
+  let nc = slen(c)
+  let nd = slen(d)
+  let n = na + nb + nc + nd
+  let s: raw.Ptr<abi.Str> = raw.cast(rc.auk__alloc_nz(raw.size_of<abi.Str>() + usize(n) + 1, abi.K_STR))
+  raw.copy(s.data, sdata(a), na)
+  raw.copy(s.data.offset(na), sdata(b), nb)
+  raw.copy(s.data.offset(na + nb), sdata(c), nc)
+  raw.copy(s.data.offset(na + nb + nc), sdata(d), nd)
+  s.data.at(n) = 0
+  s.len_bytes = n
+  s.len_chars = auk_str_len(a) + auk_str_len(b) + auk_str_len(c) + auk_str_len(d)
+  s.is_ascii = is_ascii(a) && is_ascii(b) && is_ascii(c) && is_ascii(d)
+  s
+}
+
 /// Header flags bits 16 to 21: log2 of the capacity (bytes from the header on) of a string that
 /// auk_str_append grew; 0 when unknown.
 raw let CAP_SHIFT: u32 = 16

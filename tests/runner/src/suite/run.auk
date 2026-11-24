@@ -55,6 +55,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("old_inside_nested_ensures", old_inside_nested_ensures),
   t.test("sorting_tuples_of_ints", sorting_tuples_of_ints),
   t.test("appending_to_owned_lists", appending_to_owned_lists),
+  t.test("string_sums", string_sums),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1138,6 +1139,26 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// A chain of string `+` is built four parts at a time (`auk_str_concat4`): order, grouping,
+/// empty parts, non-ASCII lengths and long chains all as with one `+` at a time.
+fn string_sums() uses env, fs, ffi, time {
+  expect_out("str_sums", r"""
+      fn tag(s: str): str = "<" + s + ">"
+      fn main() {
+        let a = "a"
+        let e = ""
+        let u = "é"
+        let s3 = a + "b" + a
+        let s9 = a + "1" + "2" + "3" + "4" + "5" + "6" + "7" + a
+        let g = (a + "x") + (e + "y" + u)
+        print("{s3} {s9} {g} {g.len()} {(u + u + u).len()} {tag(tag(a))}")
+        var acc = ""
+        for i in 0..3 { acc = acc + str(i) + "," + e }
+        print(acc)
+      }
+      """, "aba a1234567a axyé 4 3 <<a>>\n0,1,2,\n")
 }
 
 /// `l + r` grows `l` in place when it is ours (a temporary, or a local at its last use), and

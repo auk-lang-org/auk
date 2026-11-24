@@ -668,6 +668,7 @@ AUK_API void auk_arr_sort(AukArr **pa);
 AUK_API AukArr *auk_arr_sorted(const AukArr *a);
 AUK_API AukArr *auk_arr_sorted_ints(const AukArr *a);
 AUK_API AukArr *auk_arr_copy_room(const AukArr *a, int64_t extra);
+AUK_API AukStr *auk_str_concat4(const AukStr *a, const AukStr *b, const AukStr *c, const AukStr *d);
 AUK_API AukOpt_int auk_arr_index_of(const AukArr *a, const void *e);
 AUK_API bool auk_arr_contains(const AukArr *a, const void *e);
 AUK_API bool auk_arr_eq(const AukArr *a, const AukArr *b);
