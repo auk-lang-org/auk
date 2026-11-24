@@ -56,6 +56,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("sorting_tuples_of_ints", sorting_tuples_of_ints),
   t.test("appending_to_owned_lists", appending_to_owned_lists),
   t.test("string_sums", string_sums),
+  t.test("small_lists_inline", small_lists_inline),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1139,6 +1140,33 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// A short list keeps its elements in its own object (`INLINE_BYTES`, arr.auk) and moves them
+/// to a buffer when it grows: sharing, slices, growth, strings and wide elements all behave.
+fn small_lists_inline() uses env, fs, ffi, time {
+  expect_out("inline_lists", r"""
+      fn main() {
+        var a = [1, 2, 3]
+        let b = a
+        a.push(4)
+        a.push(5)
+        a.push(6)
+        let s = a[1..4]
+        var c = s
+        c.push(9)
+        var w: [(int, int, int, int, int, int)] = []
+        w.push((1, 2, 3, 4, 5, 6))
+        w.push((7, 8, 9, 10, 11, 12))
+        var names: [str] = []
+        for i in 0..12 { names.push("n" + str(i)) }
+        let t = names[2..4]
+        names = []
+        var e: [int] = []
+        for i in 0..20 { e.push(i) }
+        print("{a} {b} {s} {c} {w.len()} {w[1].5} {t} {names.len()} {e.len()} {e[19]} {[3, 1, 2].sort()}")
+      }
+      """, "[1, 2, 3, 4, 5, 6] [1, 2, 3] [2, 3, 4] [2, 3, 4, 9] 2 12 [\"n2\", \"n3\"] 0 20 19 [1, 2, 3]\n")
 }
 
 /// A chain of string `+` is built four parts at a time (`auk_str_concat4`): order, grouping,

@@ -60,6 +60,17 @@ pub inline export fn auk_arr_len(a: raw.Ptr<abi.Arr>): i64 uses raw = if a.is_nu
 inline export fn auk_arr_data(a: raw.Ptr<abi.Arr>): raw.Ptr<()> uses raw =
   if a.is_null() { raw.null() } else { raw.cast(a.data) }
 
+/// Bytes of elements a small list keeps in its own object, after the struct: a list of up to
+/// that many bytes takes one allocation, not two (most lists built element by element are
+/// short). Its data is there exactly when `data == inline_data(a)`; growing past it moves the
+/// elements to a buffer, and freeing the list frees no buffer.
+raw let INLINE_BYTES: usize = 40
+
+fn inline_data(a: raw.Ptr<abi.Arr>): raw.Ptr<u8> uses raw =
+  raw.cast<u8>(a).offset(i64(raw.size_of<abi.Arr>()))
+
+fn is_inline(a: raw.Ptr<abi.Arr>): bool uses raw = a.data.int() == inline_data(a).int()
+
 /// `noinline`: inlined into programs (rtlink), it made their push loops slower
 /// (design/runtime-port.md, arr and map).
 pub noinline export fn auk_arr_new(ops: raw.Ptr<abi.ElemOps>, cap: i64): raw.Ptr<abi.Arr> uses raw, ffi {
@@ -67,10 +78,20 @@ pub noinline export fn auk_arr_new(ops: raw.Ptr<abi.ElemOps>, cap: i64): raw.Ptr
     rc.auk__panic_rt("auk_arr_new: missing element ops")
     raw.unreachable()
   }
+  let want: i64 = if cap > 0 { cap } else { 0 }
+  let sz = ops.size
+  if sz > 0 && sz <= INLINE_BYTES && usize(want) * sz <= INLINE_BYTES {
+    // small: the elements in the object itself
+    let a: raw.Ptr<abi.Arr> = raw.cast(rc.auk__alloc(raw.size_of<abi.Arr>() + INLINE_BYTES, abi.K_ARR))
+    a.ops = ops
+    a.cap = i64(INLINE_BYTES / sz)
+    a.data = inline_data(a)
+    return a
+  }
   let a: raw.Ptr<abi.Arr> = raw.cast(rc.auk__alloc(raw.size_of<abi.Arr>(), abi.K_ARR))
   a.ops = ops
-  a.cap = heap.buf_fit(if cap > 0 { cap } else { 0 }, ops.size)
-  a.data = if a.cap != 0 { heap.auk__buf_alloc(usize(a.cap) * ops.size) } else { raw.null() }
+  a.cap = heap.buf_fit(want, sz)
+  a.data = if a.cap != 0 { heap.auk__buf_alloc(usize(a.cap) * sz) } else { raw.null() }
   a
 }
 
@@ -113,7 +134,9 @@ pub export fn auk__arr_free(a: raw.Ptr<abi.Arr>) uses raw, ffi {
         i += 1
       }
     }
-    heap.auk__buf_free(a.data, usize(a.cap) * a.ops.size)
+    if !is_inline(a) {
+      heap.auk__buf_free(a.data, usize(a.cap) * a.ops.size)
+    }
   }
   rc.auk__free_obj(raw.cast(a))
 }
@@ -189,7 +212,14 @@ fn ensure_unique_cap(pa: raw.Ptr<raw.Ptr<abi.Arr>>, need: i64) uses raw, ffi {
       cap *= 2
     }
     cap = heap.buf_fit(cap, a.ops.size)
-    a.data = heap.auk__buf_resize(a.data, usize(a.cap) * a.ops.size, usize(cap) * a.ops.size)
+    if is_inline(a) {
+      // out of the object into a buffer of its own
+      let d = heap.auk__buf_alloc(usize(cap) * a.ops.size)
+      raw.copy(d, a.data, usize(a.len) * a.ops.size)
+      a.data = d
+    } else {
+      a.data = heap.auk__buf_resize(a.data, usize(a.cap) * a.ops.size, usize(cap) * a.ops.size)
+    }
     a.cap = cap
   }
 }
