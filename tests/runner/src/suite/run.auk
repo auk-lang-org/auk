@@ -50,6 +50,9 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("contract_failures", contract_failures),
   t.test("build_refuses_holes", build_refuses_holes),
   t.test("hashes_agree_with_eq", hashes_agree_with_eq),
+  t.test("user_hash_next_to_user_eq", user_hash_next_to_user_eq),
+  t.test("nan_inside_lists_is_unordered", nan_inside_lists_is_unordered),
+  t.test("old_inside_nested_ensures", old_inside_nested_ensures),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1083,6 +1086,90 @@ fn hashes_agree_with_eq() uses env, fs, ffi, time {
         print("{big.len()} {big[{-5: 1, 5: 5}]}")
       }
       """, "1 49\n2\n1\n1\n2 2\n1 2\n3 4\n20000 5\n")
+}
+
+/// A user `hash` next to a user `eq` spreads the keys (`hash_of` hashes any `Eq` value, a user
+/// `hash` included); without one the keys share a bucket but are still right.
+fn user_hash_next_to_user_eq() uses env, fs, ffi, time {
+  expect_out("user_hash", r"""
+      struct K { name: str, junk: int }
+      fn eq(a: K, b: K): bool = a.name == b.name
+      fn hash(k: K): int = hash_of(k.name)
+      struct J { name: str, junk: int }
+      fn eq(a: J, b: J): bool = a.name == b.name
+      struct W { k: K, n: int }
+      fn main() {
+        var m: {K: int} = {}
+        for i in 0..50 { m[K { name: "x", junk: i }] = i }
+        print("{m.len()} {m[K { name: "x", junk: -1 }]}")
+        var big: {K: int} = {}
+        for i in 0..20000 { big[K { name: "k{i}", junk: i }] = i }
+        var s = 0
+        for i in 0..20000 { s += big[K { name: "k{i}", junk: 0 }] }
+        print("{big.len()} {s}")
+        print([K { name: "a", junk: 1 }, K { name: "a", junk: 2 }, K { name: "b", junk: 2 }].unique().len())
+        var jm: {J: int} = {}
+        for i in 0..50 { jm[J { name: "x", junk: i }] = i }
+        print(jm.len())
+        var wm: {W: int} = {}
+        wm[W { k: K { name: "a", junk: 1 }, n: 1 }] = 1
+        wm[W { k: K { name: "a", junk: 2 }, n: 1 }] = 2
+        print(wm.len())
+        print(hash_of(K { name: "ab", junk: 0 }) == hash_of(K { name: "ab", junk: 9 }))
+        print(hash_of(J { name: "a", junk: 1 }) == hash_of(J { name: "a", junk: 2 }))
+        print(hash_of(3) == hash_of(3))
+      }
+      """, "1 49\n20000 199990000\n2\n1\n1\ntrue\ntrue\ntrue\n")
+}
+
+/// `<`, `<=`, `>` and `>=` on lists holding floats are false when a NaN decides them, as on a
+/// bare float (sorting still puts NaN last).
+fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
+  expect_out("nan_list", r"""
+      fn main() {
+        let nan = 0.0 / 0.0
+        let a = [nan, 1.0]
+        let b = [1.0, 1.0]
+        print("{a < b} {a <= b} {a > b} {a >= b} {a == b}")
+        print("{[1.0, 2.0] < [1.0, 3.0]} {[1.0] < [1.0, 0.0]} {[2.0] > [1.0, 5.0]} {[1.0, 2.0] <= [1.0, 2.0]}")
+        print("{[(nan, 1)] > [(1.0, 1)]} {[(nan, 1)] < [(1.0, 1)]} {([nan], 1) >= ([1.0], 1)}")
+        print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
+      }
+      """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// `old(e)` in an `ensures` is taken at entry wherever it is: inside an `if`, a block or a
+/// closure too (it was the value after the call there).
+fn old_inside_nested_ensures() uses env, fs, ffi, time {
+  expect_out("old_nested", r"""
+      fn bump(xs: var [int], c: bool)
+        ensures if c { xs.len() == old(xs.len()) + 1 } else { xs.len() == old(xs.len()) }
+        ensures {
+          let n = old(xs.len())
+          n >= 0
+        }
+      {
+        if c { xs.push(1) }
+      }
+      fn main() {
+        var a = [1, 2]
+        bump(&a, true)
+        bump(&a, false)
+        print(a.len())
+      }
+      """, "3\n")
+  expect_panic("old_nested_bad", r"""
+      fn bump(xs: var [int])
+        ensures if true { xs.len() == old(xs.len()) + 1 } else { true }
+      {
+        xs.push(1)
+        xs.push(2)
+      }
+      fn main() {
+        var a = [1, 2]
+        bump(&a)
+      }
+      """, "ensures failed")
 }
 
 /// A top-level `let` read while it is being computed panics (no zero value, no crash).

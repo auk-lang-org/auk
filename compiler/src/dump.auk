@@ -1102,10 +1102,11 @@ fn builtin_rank(b: types.Builtin): int = match b {
   Ord => 1
   Eq => 2
   Data => 3
+  Hash => 4
 }
 
 fn rank_builtin(r: int): types.Builtin =
-  if r == 0 { types.Builtin.Show } else if r == 1 { types.Builtin.Ord } else if r == 2 { types.Builtin.Eq } else { types.Builtin.Data }
+  if r == 0 { types.Builtin.Show } else if r == 1 { types.Builtin.Ord } else if r == 2 { types.Builtin.Eq } else if r == 3 { types.Builtin.Data } else { types.Builtin.Hash }
 
 /// Rust's `{b:?}`.
 fn builtin_name(b: types.Builtin): str = match b {
@@ -1113,6 +1114,7 @@ fn builtin_name(b: types.Builtin): str = match b {
   Ord => "Ord"
   Eq => "Eq"
   Data => "Data"
+  Hash => "Hash"
 }
 
 /// A type parameter with its bounds: `T: Show + Eq`, `Ord: Ord implicit`.

@@ -86,6 +86,7 @@ fn comps(c: var check.Checker, tys: [types.Ty], shape: int, m: int, v: var [(typ
 fn derive_ok(c: var check.Checker, b: types.Builtin, ty: types.Ty, shape: int, m: int, v: var [(types.Ty, int)]): str? {
   let ts = c.defs.show(ty)
   match (b, ty) {
+    (Hash, _) => "`Hash` isn't automatic; define `fn hash(x: {ts}): int` (next to its own `eq`)"
     (_, Int) | (_, Float) | (_, Bool) | (_, Char) | (_, Str) => none
     (Ord, List(t)) => comps(&c, [t], shape, m, &v)
     (Ord, Tuple(xs)) => comps(&c, xs, shape, m, &v)
@@ -322,6 +323,12 @@ fn fn_target(c: var check.Checker, f: int, args0: [types.Ty], m: int, index: var
     Ffi(_, _, _) => typed.Target.Ffi(f)
     Intrinsic(which, _) => {
       let ty = if args.len() > 0 { args[0] } else { types.unit() }
+      if which == typed.Intrinsic.Hash {
+        // resolve `ty`'s `eq` (and so its user `hash`, or those of the types inside it): the
+        // hash must agree with it
+        if !ty.has_params() { let _ = impl_target(&c, c.b.eq, 0, ty, m, &index, &work) }
+        return typed.Target.Intrinsic(which, ty)
+      }
       let shape: int? = match which {
         Show => c.b.show
         Eq => c.b.eq
@@ -379,6 +386,16 @@ fn impl_target(c: var check.Checker, shape: int, method: int, ty0: types.Ty, m: 
   let t = match found {
     some((fns, from)) => {
       let fa = fns[method]
+      // a user `eq` brings its `hash` along (map keys, `unique()`), when there is one
+      if builtin == some(types.Builtin.Eq) && !c.shape_impls.contains((types.Builtin.Hash, ty)) {
+        match c.find_impl(c.b.hash, ty, from) {
+          some(hs) => {
+            let ht = fn_target(&c, hs[0].0, hs[0].1, from, &index, &work)
+            c.shape_impls[(types.Builtin.Hash, ty)] = ht
+          }
+          none => {}
+        }
+      }
       fn_target(&c, fa.0, fa.1, from, &index, &work)
     }
     none => match builtin {
@@ -489,6 +506,7 @@ fn derived_components(c: var check.Checker, b: types.Builtin, ty: types.Ty, m: i
     Eq => c.b.eq
     Ord => c.b.ord
     Data => c.b.data
+    Hash => c.b.hash
   }
   for comp in components(c, ty) {
     let t = types.erase_units(comp)

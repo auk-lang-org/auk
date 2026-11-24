@@ -28,6 +28,10 @@ pub shape Eq { fn eq(self, o: Self): bool }
 /// Convertible to and from `Value` with `to_value(x)` and `from_value(v): T!`. Automatic for
 /// primitives, `Value`, lists, `{str: T}` maps, `T?`, structs and enums whose fields are `Data`.
 pub shape Data { fn to_value(self): Value }
+/// A hash for map keys and `unique()` that agrees with a type's own `eq`: values `eq` calls
+/// equal must hash the same. Used only next to a user `fn eq`; without one, such a type hashes
+/// to a constant (correct, but its map lookups are linear). Never automatic.
+pub shape Hash { fn hash(self): int }
 
 // ---- intrinsics: generic operations the compiler implements per type ----
 
@@ -37,6 +41,9 @@ pub extern fn show<T: Show>(x: T): str = "@show"
 pub extern fn eq<T: Eq>(a: T, b: T): bool = "@eq"
 /// Three-way comparison for any `Ord` type.
 pub extern fn cmp<T: Ord>(a: T, b: T): int = "@cmp"
+/// The hash map keys use: values `eq` calls equal hash the same (a user `hash` next to a user
+/// `eq` included). For writing `fn hash(x: K): int` from some of `K`'s fields.
+pub extern fn hash_of<T: Eq>(x: T): int = "@hash"
 /// The derived (or user-defined) conversion to `Value`.
 pub extern fn to_value<T: Data>(x: T): Value = "@to_value"
 /// The derived conversion from `Value`; `T` comes from the expected type

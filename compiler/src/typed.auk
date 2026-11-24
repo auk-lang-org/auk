@@ -107,7 +107,7 @@ pub enum FnKind {
 
 /// Compiler intrinsics declared in the prelude with an `@` symbol. `Raw(name)`: `@raw_<name>`,
 /// the runtime's dialect (compiler/prelude/raw.auk).
-pub enum Intrinsic { Show, Eq, Cmp, ToValue, FromValue, Some, Fail, IntToFloat, CharToInt, Raw(name: str) }
+pub enum Intrinsic { Show, Eq, Cmp, ToValue, FromValue, Some, Fail, IntToFloat, CharToInt, Hash, Raw(name: str) }
 
 pub fn intrinsic_from_symbol(s: str): Intrinsic? = match s.strip_prefix("@raw_") {
   some(n) => Intrinsic.Raw(n)
@@ -124,6 +124,7 @@ fn builtin_intrinsic(s: str): Intrinsic? = match s {
   "@fail" => Intrinsic.Fail
   "@int_to_float" => Intrinsic.IntToFloat
   "@char_to_int" => Intrinsic.CharToInt
+  "@hash" => Intrinsic.Hash
   _ => none
 }
 
@@ -138,6 +139,7 @@ pub fn intrinsic_name(i: Intrinsic): str = match i {
   Fail => "Fail"
   IntToFloat => "IntToFloat"
   CharToInt => "CharToInt"
+  Hash => "Hash"
   Raw(n) => "Raw({n})"
 }
 

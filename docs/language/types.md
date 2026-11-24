@@ -165,6 +165,7 @@ you know all the cases; reach for `any` when the set is open, such as plugins or
 | `Eq` | `fn eq(self, o: Self): bool` | `==`, `!=`, `contains`, `unique`, map keys |
 | `Ord` | `fn cmp(self, o: Self): int` (negative, zero or positive) | `<` `>` `sort` `min` `max` |
 | `Data` | `to_value` / `from_value` | conversion to and from the neutral `Value` tree: JSON, TOML, CSV |
+| `Hash` | `fn hash(self): int` | fast map keys and `unique` for a type with its own `eq` |
 
 Every struct, enum and tuple gets `Show`, `Eq` and `Data` automatically. Tuples and lists also
 compare element by element. Define the function yourself to override the derived one, or to
@@ -183,6 +184,20 @@ fn main() {
   print(hand[0] < hand[1])     // true
 }
 ```
+
+A type with its own `eq` works as a map key, but the derived hash can't know which fields your
+`eq` ignores, so without help every key lands in one bucket and lookups are linear. Give it a
+`hash` that agrees with `eq` (values `eq` calls equal must hash the same); `hash_of(x)` is the
+hash map keys use for any `Eq` value:
+
+```auk
+struct User { id: int, seen: int }
+
+fn eq(a: User, b: User): bool = a.id == b.id
+fn hash(u: User): int = hash_of(u.id)     // only the fields `eq` looks at
+```
+
+`Hash` is never automatic, and is used only next to your own `eq`.
 
 To sort by a key without defining `cmp`, use `sort_by`; a tuple key sorts by several fields:
 

@@ -2502,6 +2502,7 @@ fn call_target(lw: var Lower, target: typed.Target, func: int?, args: [ArgV], re
         Eq => typed.Intrinsic.Eq
         Ord => typed.Intrinsic.Cmp
         Data => typed.Intrinsic.ToValue
+        Hash => mir.bug("codegen: `Hash` is never derived")
       }
       lw.intrinsic(which, ty, args, ret)
     }
@@ -2764,6 +2765,14 @@ fn intrinsic(lw: var Lower, which: typed.Intrinsic, ty: types.Ty, args: [ArgV], 
     }
     CharToInt => {
       let c = vals[0].c.cast(ty_int())
+      lw.tmp(types.Ty.Int, c)
+    }
+    Hash => {
+      let a = lw.val_as(vals[0], ty)
+      let c = match lw.g.hash_fn(ty) {
+        some(f) => lw.g.call_ref(f, [a], mir.MTy.U64).cast(ty_int())
+        none => mir.int_(0)
+      }
       lw.tmp(types.Ty.Int, c)
     }
     Fail => val_never()
@@ -3178,11 +3187,13 @@ fn ordered(lw: var Lower, op: ast.BinOp, t: types.Ty, a: mir.Ex, b: mir.Ex): mir
 /// excludes it from `<` and `<=`).
 fn unordered(): mir.Ex = mir.int_(-9223372036854775807 - 1)
 
-/// Does the derived comparison of `t` compare floats itself (a tuple holding one; the other
-/// types with a derived order don't hold floats, or are lists, compared by the runtime)?
+/// Does the derived comparison of `t` compare floats (a tuple or list holding one; the other
+/// types with a derived order don't hold floats)? The runtime's list comparison (`auk_arr_cmp`)
+/// is the sorting order, NaN after every float, so such lists are compared here instead.
 fn nan_inside(t: types.Ty): bool = match t {
   Float => true
   Tuple(ts) => ts.any(x => nan_inside(x))
+  List(x) => nan_inside(x)
   _ => false
 }
 
@@ -3198,25 +3209,52 @@ fn pcmp_expr(g: var mir.progen.Gen, t: types.Ty, a: mir.Ex, b: mir.Ex): mir.Ex {
     let (body0, ps) = g.body_for(f)
     var body = body0
     match t {
-      Tuple(ts) => for i, et in ts {
-        let s = mir.Sel.F(i)
-        let r0 = body.decl(pcmp_expr(&g, et, g.fld(ps[0], s), g.fld(ps[1], s)))
-        // a `cmp` (a user's may return any int) as -1, 0 or 1, never `unordered()`
-        let r = if nan_inside(et) { r0 } else {
-          let neg = mir.bin(mir.BOp.Lt, r0, mir.int_(0))
-          let pos = mir.bin(mir.BOp.Gt, r0, mir.int_(0))
-          body.decl(mir.cond(neg, mir.int_(-1), mir.cond(pos, mir.int_(1), mir.int_(0))))
+      Tuple(ts) => {
+        for i, et in ts {
+          let s = mir.Sel.F(i)
+          let r = pcmp_step(&g, &body, et, g.fld(ps[0], s), g.fld(ps[1], s))
+          body.open_if(mir.bin(mir.BOp.Ne, r, mir.int_(0)))
+          body.emit(mir.Stmt.Ret(r))
+          body.close()
         }
+        body.emit(mir.Stmt.Ret(mir.int_(0)))
+      }
+      List(et) => {
+        // element by element; then the shorter (a prefix) first, as `auk_arr_cmp`
+        let int = d(types.Ty.Int)
+        let la = body.decl(mir.rt("auk_arr_len", [ps[0]], int))
+        let lb = body.decl(mir.rt("auk_arr_len", [ps[1]], int))
+        let i = body.decl(mir.int_(0))
+        body.open_loop([mir.Stmt.Set(i, mir.bin(mir.BOp.Add, i, mir.int_(1)))])
+        body.open_if(mir.bin(mir.BOp.BitOr, mir.bin(mir.BOp.Ge, i, la), mir.bin(mir.BOp.Ge, i, lb)))
+        body.emit(mir.Stmt.Break)
+        body.close()
+        let at = (l: mir.Ex) => mir.rt("auk_arr_at", [l, i, mir.null().cast(mir.MTy.CStr)], mir.void_ptr()).cast(mir.ptr(d(et))).deref(d(et))
+        let r = pcmp_step(&g, &body, et, at(ps[0]), at(ps[1]))
         body.open_if(mir.bin(mir.BOp.Ne, r, mir.int_(0)))
         body.emit(mir.Stmt.Ret(r))
         body.close()
+        body.emit(mir.Stmt.Continue)
+        body.close()
+        let lt = mir.bin(mir.BOp.Lt, la, lb)
+        let gt = mir.bin(mir.BOp.Gt, la, lb)
+        body.emit(mir.Stmt.Ret(mir.cond(lt, mir.int_(-1), mir.cond(gt, mir.int_(1), mir.int_(0)))))
       }
-      _ => {}
+      _ => body.emit(mir.Stmt.Ret(mir.int_(0)))
     }
-    body.emit(mir.Stmt.Ret(mir.int_(0)))
     body
   })
   g.call_ref(mir.FRef.Fn(f), [a, b], int)
+}
+
+/// One part of a `pcmp_expr` helper: `a` against `b` (of type `t`), declared in `body`. A `cmp`
+/// that can't see a NaN (a user's may return any int) is taken as -1, 0 or 1, never `unordered()`.
+fn pcmp_step(g: var mir.progen.Gen, body: var mir.Body, t: types.Ty, a: mir.Ex, b: mir.Ex): mir.Ex {
+  let r0 = body.decl(pcmp_expr(&g, t, a, b))
+  if nan_inside(t) { return r0 }
+  let neg = mir.bin(mir.BOp.Lt, r0, mir.int_(0))
+  let pos = mir.bin(mir.BOp.Gt, r0, mir.int_(0))
+  body.decl(mir.cond(neg, mir.int_(-1), mir.cond(pos, mir.int_(1), mir.int_(0))))
 }
 
 // ---- borrowed reads ----
@@ -4758,17 +4796,21 @@ fn short_body(lw: var Lower, body: ast.Block): bool {
   true
 }
 
-/// A call to a runtime C function or an intrinsic that can't reach user code (`reaches_user`),
-/// a variant constructor, or one of those or a built-in shape's derived method (`==` on a
-/// struct) none of whose arguments brings user code along (`user_shaped`: a closure, a user
-/// `eq`, `cmp`, `hash` or `show` the runtime or the derived method may call).
+/// A call to a runtime C function that only copies, retains and releases (`copies_only`) or an
+/// intrinsic that can't reach user code, a variant constructor, or another runtime function,
+/// intrinsic or built-in shape's derived method (`==` on a struct) none of whose arguments
+/// brings user code along (`user_shaped`: a closure, a user `eq`, `cmp`, `hash` or `show` the
+/// runtime or the derived method may call). A user's C function isn't short: it may call back.
 fn short_call(lw: var Lower, id: int): bool {
   let c = lw.t.calls.get(id) else return false
   match c.callee {
     Fn(f, _) => match lw.tp.fns[f].kind {
-      Extern(sym, _, _) => if !reaches_user(sym) { return true }
+      Extern(sym, _, _) => {
+        if !sym.starts_with("auk_") { return false }
+        if copies_only(sym) { return true }
+      }
       Intrinsic(which, _) => match which {
-        Show | Eq | Cmp | ToValue | FromValue => {}
+        Show | Eq | Cmp | ToValue | FromValue | Hash => {}
         _ => return true
       }
       _ => return false
@@ -4783,18 +4825,12 @@ fn short_call(lw: var Lower, id: int): bool {
   true
 }
 
-/// May runtime function `sym` call an element's `eq`, `cmp`, `hash` or `show` (through its
-/// `AukElemOps`)? Sorting, joining, searching and keyed map operations do; `len`, `push`,
-/// `take` and the like only copy, retain and release.
-fn reaches_user(sym: str): bool {
-  if sym.starts_with("auk_map_") {
-    return !(sym == "auk_map_len" || sym == "auk_map_keys" || sym == "auk_map_values")
-  }
-  for w in ["sort", "join", "show", "eq", "cmp", "hash", "contains", "find", "index", "uniq", "dedup", "min", "max"] {
-    if sym.contains(w) { return true }
-  }
-  false
-}
+/// Runtime functions on lists and maps known never to call an element's `eq`, `cmp`, `hash` or
+/// `show` (through its `AukElemOps`): they only copy, retain and release. Any other runtime
+/// function (a new one too) is short only when no argument is `user_shaped`.
+fn copies_only(sym: str): bool = ["auk_arr_len", "auk_arr_push", "auk_arr_pop", "auk_arr_take",
+  "auk_arr_skip", "auk_arr_reversed", "auk_arr_get_opt", "auk_map_len", "auk_map_keys",
+  "auk_map_values"].contains(sym)
 
 /// Does comparing or showing a `t` run user code: a user `eq`, `cmp` or `show` on it or on a
 /// value inside it, or is it (or does it hold) a closure?
@@ -4806,7 +4842,7 @@ fn user_shaped(lw: var Lower, t: types.Ty): bool {
 fn user_shaped_in(lw: var Lower, t: types.Ty, seen: var {types.Ty: bool}): bool {
   if seen.contains(t) { return false }
   seen[t] = true
-  for b in [types.Builtin.Eq, types.Builtin.Ord, types.Builtin.Show] {
+  for b in [types.Builtin.Eq, types.Builtin.Ord, types.Builtin.Show, types.Builtin.Hash] {
     match lw.tp.shape_impls.get((b, t)) {
       some(Instance(_)) => return true
       _ => {}
@@ -5457,40 +5493,19 @@ fn a_ty(a: ArgV): types.Ty = match a {
 
 /// The argument expressions of `old(e)` calls (whose ids are in `olds`) inside `e`.
 fn collect_olds(e: ast.Expr, olds: [int], out: var [ast.Expr]) {
-  match e.kind {
-    Call(callee, args) => match callee.kind {
-      Name(n) => if n == "old" && args.len() == 1 && olds.contains(args[0].id) {
-        out.push(args[0])
-        return
+  // every `old(x)` in `e`, however deep (in a block, `if`, `match` or closure too)
+  var es: [ast.Expr] = []
+  visit.visit_expr(e, &es)
+  for x in es {
+    match x.kind {
+      Call(callee, args) => match callee.kind {
+        Name(n) => if n == "old" && args.len() == 1 && olds.contains(args[0].id) && !out.any(o => o.id == args[0].id) {
+          out.push(args[0])
+        }
+        _ => {}
       }
       _ => {}
     }
-    _ => {}
-  }
-  match e.kind {
-    Call(callee, args) => {
-      collect_olds(callee, olds, &out)
-      for a in args { collect_olds(a, olds, &out) }
-    }
-    MethodCall(recv, _, args) => {
-      collect_olds(recv, olds, &out)
-      for a in args { collect_olds(a, olds, &out) }
-    }
-    Binary(_, l, r) => {
-      collect_olds(l, olds, &out)
-      collect_olds(r, olds, &out)
-    }
-    Unary(_, x) | Field(x, _) | TupleField(x, _) => collect_olds(x, olds, &out)
-    Index(x, i) => {
-      collect_olds(x, olds, &out)
-      collect_olds(i, olds, &out)
-    }
-    Tuple(xs) | List(xs) => for x in xs { collect_olds(x, olds, &out) }
-    Pipe(lhs, _, args) => {
-      collect_olds(lhs, olds, &out)
-      for a in args { collect_olds(a, olds, &out) }
-    }
-    _ => {}
   }
 }
 

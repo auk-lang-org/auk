@@ -290,7 +290,7 @@ pub struct ShapeMethod {
   ret: Ty,
 }
 
-pub enum Builtin { Show, Ord, Eq, Data }
+pub enum Builtin { Show, Ord, Eq, Data, Hash }
 
 pub struct TypeParam {
   name: str,

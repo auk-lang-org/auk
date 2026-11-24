@@ -1939,7 +1939,8 @@ fn derive_cmp(g: var Gen, t: types.Ty, f: int): mir.Body {
 
 /// `uint64_t f(T)` for map keys, or none. It agrees with `eq_fn`: values it calls equal hash
 /// the same. A map's hash doesn't depend on its insertion order (`auk_map_hash`); a type with
-/// the user's own `eq` hashes to a constant, and a type containing one combines that constant.
+/// the user's own `eq` hashes by the user's own `hash` (mixed), or else to a constant, and a
+/// type containing one combines that.
 pub fn hash_fn(g: var Gen, t: types.Ty): mir.FRef? {
   match t {
     Str => return some(mir.FRef.Rt("auk_str_hash"))
@@ -1949,7 +1950,20 @@ pub fn hash_fn(g: var Gen, t: types.Ty): mir.FRef? {
     _ => {}
   }
   match g.user_impl(types.Builtin.Eq, t) {
-    some(_) => return some(g.const_hash(t))
+    some(_) => match g.user_impl(types.Builtin.Hash, t) {
+      some(uh) => return some(
+        mir.FRef.Fn(
+          g.helper("uhash", t, [d(t)], mir.MTy.U64, (g, f) => {
+            let (b0, ps) = g.body_for(f)
+            var b = b0
+            let h = g.call_ref(uh, [ps[0]], d(types.Ty.Int))
+            b.emit(mir.Stmt.Ret(mir.rt("auk_hash_int", [h], mir.MTy.U64)))
+            b
+          }),
+        ),
+      )
+      none => return some(g.const_hash(t))
+    }
     none => {}
   }
   if mir.types.is_foreign(g.info, t) {

@@ -48,7 +48,7 @@ fn new_items(): ItemTable = ItemTable { types: {}, fns: {}, consts: {}, variants
 pub struct AliasInfo { module: int, def: ast.RawTypeDef, state: int, ty: types.Ty }
 
 /// Well-known core definitions.
-pub struct Builtins { err: int, value: int, show: int, ord: int, eq: int, data: int }
+pub struct Builtins { err: int, value: int, show: int, ord: int, eq: int, data: int, hash: int }
 
 /// Type parameter names in scope while resolving a type.
 pub struct GenScope {
@@ -489,7 +489,7 @@ fn new_checker(prog: resolve.Program): Checker {
     items,
     tables,
     errs: [],
-    b: Builtins { err: 0, value: 0, show: 0, ord: 0, eq: 0, data: 0 },
+    b: Builtins { err: 0, value: 0, show: 0, ord: 0, eq: 0, data: 0, hash: 0 },
     const_state: [],
     cx: empty_cx(root),
     outer: [],
@@ -690,6 +690,7 @@ fn declare_type(c: var Checker, m: int, i: int) {
         "Ord" => types.Builtin.Ord
         "Eq" => types.Builtin.Eq
         "Data" => types.Builtin.Data
+        "Hash" => types.Builtin.Hash
         _ => none
       }
     } else {
@@ -1066,7 +1067,7 @@ fn find_builtins(c: var Checker) {
     some(Def(d)) => c.b.value = d
     _ => {}
   }
-  for (n, slot) in [("Show", 0), ("Ord", 1), ("Eq", 2), ("Data", 3)] {
+  for (n, slot) in [("Show", 0), ("Ord", 1), ("Eq", 2), ("Data", 3), ("Hash", 4)] {
     match c.items[core].types.get(n) {
       some(Shape(s)) => {
         if slot == 0 {
@@ -1075,8 +1076,10 @@ fn find_builtins(c: var Checker) {
           c.b.ord = s
         } else if slot == 2 {
           c.b.eq = s
-        } else {
+        } else if slot == 3 {
           c.b.data = s
+        } else {
+          c.b.hash = s
         }
       }
       _ => {}
