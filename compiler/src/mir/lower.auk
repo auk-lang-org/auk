@@ -319,7 +319,41 @@ pub fn register(lw: var Lower, c: mir.Ex, ty: types.Ty) {
     let k = lw.f.scopes.len() - 1
     if k < 0 { let _: int = mir.bug("scope") }
     lw.f.scopes[k].owned.push((c, ty))
+    lw.sync_cleanup()
   }
+}
+
+/// Tell the body what an unwinding call releases from here on (`mir.Stmt.Cleanup`): what the
+/// scopes own now, innermost first, as their ends would release it. Called whenever that
+/// changes. A variable is registered only once it holds its value, and leaves its scope (or is
+/// unregistered) before its value is released or handed on, so a panic carried to a `catch`
+/// releases each owned value once; one owned but not registered (held, or being handed on)
+/// leaks, as before.
+fn sync_cleanup(lw: var Lower) {
+  if !lw.g.unwind { return }
+  var vars: [int] = []
+  var rels: [mir.Stmt] = []
+  var si = lw.f.scopes.len() - 1
+  while si >= 0 {
+    let owned = lw.f.scopes[si].owned
+    var p = owned.len() - 1
+    while p >= 0 {
+      let (c, ty) = owned[p]
+      match c.as_var() {
+        some(v) => match lw.g.release(ty, c) {
+          some(r) => {
+            vars.push(v)
+            rels.push(r)
+          }
+          none => {}
+        }
+        none => {}
+      }
+      p -= 1
+    }
+    si -= 1
+  }
+  lw.f.b.set_cleanup(vars, rels)
 }
 
 /// Register an owned local in the innermost block scope.
@@ -329,6 +363,7 @@ pub fn register_local(lw: var Lower, c: mir.Ex, ty: types.Ty) {
   while i >= 0 && lw.f.scopes[i].kind != ScopeKind.Block { i -= 1 }
   if i < 0 { i = 0 }
   lw.f.scopes[i].owned.push((c, ty))
+  lw.sync_cleanup()
 }
 
 /// A raw struct or union (the runtime's dialect)?
@@ -344,6 +379,7 @@ pub fn unregister(lw: var Lower, c: mir.Ex) {
     while p >= 0 {
       if lw.f.scopes[si].owned[p].0 == c {
         let _ = lw.f.scopes[si].owned.remove(p)
+        lw.sync_cleanup()
         return
       }
       p -= 1
@@ -366,6 +402,9 @@ pub fn pop(lw: var Lower) {
     }
     none => {}
   }
+  if s.owned.len() == 0 { return }
+  // the scope's values are released below, so not by an unwinding call any more
+  lw.sync_cleanup()
   if lw.f.scopes.len() == lw.f.exit_scope {
     lw.release_at_exit(s.owned.reverse())
     return
@@ -599,6 +638,7 @@ fn end(lw: var Lower, f: int) {
       out = out + dbg_rets(body, &vars, leave)
       lw.g.prog.funcs[f].body = out
       lw.g.prog.funcs[f].vars = vars
+      lw.g.prog.funcs[f].cleanups = b.cleanups
     }
   }
 }

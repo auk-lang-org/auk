@@ -199,6 +199,9 @@ pub enum Stmt {
   Unreachable,
   /// The code from here on comes from source location `Program.locs[i]` (debug info).
   Loc(i: int),
+  /// From here on (in statement order), a call that unwinds (a panic carried to a `catch`)
+  /// first runs `Func.cleanups[k]`: it releases what the function owns there (-1: nothing).
+  Cleanup(k: int),
 }
 
 /// The calling convention of a generated function.
@@ -219,6 +222,9 @@ pub struct Func {
   vars: [MTy],
   body: [Stmt],
   abi: Abi,
+  /// What the landing pads release (`Stmt.Cleanup`): variables, innermost first, each with its
+  /// release statement; each holds an owned value or a zero (codegen zeroes them at entry).
+  cleanups: [[(int, Stmt)]],
 }
 
 /// A generated aggregate type.
@@ -356,10 +362,33 @@ pub struct Body {
   out: [[Stmt]],
   frames: [Frame],
   next_label: int,
+  /// `Func.cleanups`, by the variables each releases (in order), and the one in force.
+  cleanups: [[(int, Stmt)]],
+  cleanup_keys: {[int]: int},
+  cleanup_at: int,
 }
 
 /// `Body::new()`.
-pub fn new_body(): Body = Body { vars: [], out: [[]], frames: [], next_label: 0 }
+pub fn new_body(): Body =
+  Body { vars: [], out: [[]], frames: [], next_label: 0, cleanups: [], cleanup_keys: {}, cleanup_at: -1 }
+
+/// From here on, an unwinding call releases the variables `vars` with `rels` (`Stmt.Cleanup`);
+/// none: nothing to release.
+pub fn set_cleanup(b: var Body, vars: [int], rels: [Stmt]) {
+  let k = if rels.len() == 0 { -1 } else {
+    match b.cleanup_keys.get(vars) {
+      some(k) => k
+      none => {
+        b.cleanups.push(vars.zip(rels))
+        b.cleanup_keys[vars] = b.cleanups.len() - 1
+        b.cleanups.len() - 1
+      }
+    }
+  }
+  if k == b.cleanup_at { return }
+  b.cleanup_at = k
+  b.emit(Stmt.Cleanup(k))
+}
 
 /// A fresh (undeclared) variable.
 pub fn new_var(b: var Body, ty: MTy): Ex {
@@ -431,7 +460,7 @@ pub fn close(b: var Body) {
   b.emit(s)
 }
 
-/// The finished statements and variables (Rust's `finish(self)`).
+/// The finished statements and variables (Rust's `finish(self)`); `b.cleanups` stays.
 pub fn finish(b: var Body): ([Stmt], [MTy]) {
   while b.frames.len() > 0 { b.close() }
   (b.out.pop()!, b.vars)

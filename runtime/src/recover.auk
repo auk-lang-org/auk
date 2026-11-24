@@ -2,10 +2,14 @@
 /// the module isn't `catch`, a keyword, so that stack.auk can call it by path).
 ///
 /// A thread keeps a stack of recovery points (setjmp buffers); a panic (rc.auk auk__panic) on a
-/// thread with one records its message here and jumps back to the innermost one instead of
-/// ending the process. Nothing between the jump and the recovery point is cleaned up: Auk
-/// objects the aborted code owned leak (bounded per panic), and `var` state it was changing
-/// stays half-changed.
+/// thread with one records its message here and goes back to the innermost one instead of
+/// ending the process. It gets there by a forced unwind (the platform unwinder: libunwind,
+/// libgcc_s): the landing pads of the generated functions it leaves release what they own
+/// (`mir.Stmt.Cleanup`), and at the recovery point's frame the stop function jumps to it. If
+/// the unwind can't get there (a frame without unwind information) it jumps straight back,
+/// and what the aborted code owned leaks (bounded per panic), as before. Either way `var`
+/// state it was changing stays half-changed. A stack overflow always jumps straight back (its
+/// handler runs on the alternate signal stack).
 ///
 /// This is the runtime's only use of setjmp/longjmp; keep it that way (docs/lowlevel.md,
 /// section 7). C's `sigsetjmp(jb, 0)`/`siglongjmp` are `raw.setjmp`/`raw.longjmp` here: libc's
@@ -19,6 +23,19 @@ extern fn auk__sb_put_cstr(b: raw.Ptr<abi.StrBuf>, s: raw.Ptr<u8>) = "void auk__
 extern fn auk__err_sb(b: raw.Ptr<abi.StrBuf>): raw.Ptr<abi.Err> = "void *auk__err_sb(void *)"
 // libc
 extern fn strlen(s: raw.Ptr<u8>): usize = "size_t strlen(const char *)"
+// the unwinder (C's <unwind.h>)
+extern fn forced_unwind(e: raw.Ptr<()>, stop: raw.Fn<(i32, i32, u64, raw.Ptr<()>, raw.Ptr<()>, raw.Ptr<()>) => i32>, param: raw.Ptr<()>): i32 =
+  "int _Unwind_ForcedUnwind(void *, void *, void *)"
+extern fn unwind_cfa(ctx: raw.Ptr<()>): usize = "uintptr_t _Unwind_GetCFA(void *)"
+
+/// <unwind.h>'s _UA_END_OF_STACK and _URC_NO_REASON.
+raw let UA_END_OF_STACK: i32 = 16
+raw let URC_NO_REASON: i32 = 0
+
+/// The `_Unwind_Exception` of the panic being carried (32 bytes, 16-aligned: `exc`); its
+/// class is "AUK\0PNC\0", and it has no cleanup function (nothing catches it but the stop
+/// function).
+raw thread var exc_buf: [u64; 6] = [0, 0, 0, 0, 0, 0]
 
 raw struct CatchFrame {
   jb: raw.JmpBuf,
@@ -52,6 +69,7 @@ fn run_at(fr: raw.Ptr<CatchFrame>, f: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => ()>, 
     return 0
   }
   top = fr.prev
+  forget_holds(fr)
   1
 }
 
@@ -67,13 +85,81 @@ fn copy_bytes(p: raw.Ptr<u8>, n: usize): raw.Ptr<u8> uses raw, ffi {
   s
 }
 
-/// Jump to the innermost recovery point with this panic.
+/// What runtime code holds while it calls user code that may panic (an element's `cmp`, `eq`,
+/// `hash` or `show`): the object (released) or memory (freed), and the address of a local of the
+/// frame that holds it. Runtime code has no landing pads; a panic carried past that frame lets
+/// these go instead. At most `HOLDS`; more aren't held (they leak on a panic).
+raw let HOLDS: i64 = 16
+raw thread var hold_p: [usize; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+raw thread var hold_at: [usize; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+raw thread var hold_free: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+raw thread var hold_n: i64 = 0
+
+/// Hold `p` (an object to release, or with `free` memory to free) for the frame with the local
+/// at `at`, until `auk__unhold`.
+pub export fn auk__hold(p: raw.Ptr<()>, free: bool, at: raw.Ptr<()>) uses raw {
+  let k = hold_n
+  hold_n += 1
+  if k >= HOLDS { return }
+  raw.cast<usize>(raw.addr_of(&hold_p)).at(k) = usize(p.int())
+  raw.cast<usize>(raw.addr_of(&hold_at)).at(k) = usize(at.int())
+  raw.cast<u8>(raw.addr_of(&hold_free)).at(k) = if free { 1 } else { 0 }
+}
+
+/// Stop holding the last `n` (its frame is done with them).
+pub export fn auk__unhold(n: i64) uses raw { hold_n -= n }
+
+/// Let go of what the frames below the recovery point `fr` hold.
+fn drop_holds(fr: raw.Ptr<CatchFrame>) uses raw, ffi {
+  while hold_n > 0 {
+    let k = hold_n - 1
+    if k < HOLDS {
+      let at = raw.cast<usize>(raw.addr_of(&hold_at)).at(k)
+      if i64(at) > fr.int() { return }
+      let p: raw.Ptr<()> = raw.from_int(i64(raw.cast<usize>(raw.addr_of(&hold_p)).at(k)))
+      if raw.cast<u8>(raw.addr_of(&hold_free)).at(k) != 0 { raw.free(p) } else { rc.release(p) }
+    }
+    hold_n = k
+  }
+}
+
+/// Forget (leak) what the frames below the recovery point `fr` hold: after a jump that
+/// couldn't let them go (a stack overflow's, from the signal handler).
+fn forget_holds(fr: raw.Ptr<CatchFrame>) uses raw {
+  while hold_n > 0 {
+    let k = hold_n - 1
+    if k < HOLDS && i64(raw.cast<usize>(raw.addr_of(&hold_at)).at(k)) > fr.int() { return }
+    hold_n = k
+  }
+}
+
+/// Go back to the innermost recovery point with this panic, unwinding the frames in between.
 pub export fn auk__catch_throw(loc: raw.Ptr<u8>, msg: raw.Ptr<u8>, n: usize): never uses raw, ffi {
   raw.free(caught_msg)
   raw.free(caught_loc)
   caught_msg = copy_bytes(msg, n)
   caught_loc = copy_bytes(loc, strlen(loc))
+  drop_holds(top)
+  let base = raw.addr_of(&exc_buf).int()
+  let e: raw.Ptr<u64> = raw.from_int((base + 15) & -16)
+  e.at(0) = 0x00434E50004B5541 // "AUK\0PNC\0", little-endian
+  e.at(1) = 0
+  e.at(2) = 0
+  e.at(3) = 0
+  // returns only if the unwind fails (no unwind information on the way)
+  let _ = forced_unwind(raw.cast(e), raw.fn_of(unwind_stop), raw.cast(top))
   raw.longjmp(raw.field_addr(top, .jb))
+}
+
+/// The forced unwind's stop function, asked before each frame: frames below the recovery point
+/// (whose `CatchFrame` is in `auk__catch_run`'s frame, at `param`) unwind, running their
+/// landing pads; at the recovery point's frame (or the stack's end) it jumps to it.
+fn unwind_stop(version: i32, actions: i32, class: u64, e: raw.Ptr<()>, ctx: raw.Ptr<()>, param: raw.Ptr<()>): i32 uses raw, ffi {
+  let fr: raw.Ptr<CatchFrame> = raw.cast(param)
+  if (actions & UA_END_OF_STACK) != 0 || i64(unwind_cfa(ctx)) > fr.int() {
+    raw.longjmp(raw.field_addr(fr, .jb))
+  }
+  URC_NO_REASON
 }
 
 pub export fn auk__catch_throw_overflow(): never uses raw {

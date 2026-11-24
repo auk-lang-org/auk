@@ -301,7 +301,8 @@ fn linux_ld(inputs: [str], out: str): (str, [str])! uses fs, env, ffi {
   }
   args = args + begin
   for d in dirs { args.push("-L{d}") }
-  args = args + inputs + ["-lm", "-lc"] + end + [paths.join(crt, "crtn.o")]
+  // libgcc_s: the unwinder a panic carried to a `catch` unwinds with (runtime/src/recover.auk)
+  args = args + inputs + ["-lm", "-lc", "-l:libgcc_s.so.1"] + end + [paths.join(crt, "crtn.o")]
   (linker, args)
 }
 

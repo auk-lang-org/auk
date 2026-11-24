@@ -67,6 +67,46 @@ pub fn build_call2(
   name: str,
 ): llvm.Value uses ffi = c_build_call2(b, ty, func, args, args.len(), name)
 
+extern fn c_build_invoke2(
+  b: llvm.Builder,
+  ty: llvm.Type,
+  func: llvm.Value,
+  args: [llvm.Value],
+  num_args: int,
+  then: llvm.BasicBlock,
+  unwind: llvm.BasicBlock,
+  name: str,
+): llvm.Value = "LLVMValueRef LLVMBuildInvoke2(LLVMBuilderRef, LLVMTypeRef Ty, LLVMValueRef Fn, LLVMValueRef *Args, unsigned NumArgs, LLVMBasicBlockRef Then, LLVMBasicBlockRef Catch, const char *Name)"
+
+/// A call that continues at `then`, or at the landing pad `unwind` when the callee unwinds.
+pub fn build_invoke2(
+  b: llvm.Builder,
+  ty: llvm.Type,
+  func: llvm.Value,
+  args: [llvm.Value],
+  then: llvm.BasicBlock,
+  unwind: llvm.BasicBlock,
+  name: str,
+): llvm.Value uses ffi = c_build_invoke2(b, ty, func, args, args.len(), then, unwind, name)
+
+pub extern fn build_landing_pad(
+  b: llvm.Builder,
+  ty: llvm.Type,
+  pers_fn: llvm.Value?,
+  num_clauses: int,
+  name: str,
+): llvm.Value = "LLVMValueRef LLVMBuildLandingPad(LLVMBuilderRef B, LLVMTypeRef Ty, LLVMValueRef PersFn, unsigned NumClauses, const char *Name)"
+
+pub extern fn set_cleanup(
+  landing_pad: llvm.Value,
+  val: int,
+) = "void LLVMSetCleanup(LLVMValueRef LandingPad, int Val)"
+
+pub extern fn build_resume(
+  b: llvm.Builder,
+  exn: llvm.Value,
+): llvm.Value = "LLVMValueRef LLVMBuildResume(LLVMBuilderRef B, LLVMValueRef Exn)"
+
 pub extern fn build_cond_br(
   b: llvm.Builder,
   cond: llvm.Value,

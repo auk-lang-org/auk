@@ -11,6 +11,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time = [
   t.test("a_consumed_parameter_is_passed_owned", a_consumed_parameter_is_passed_owned),
   t.test("closures_own_their_arguments", closures_own_their_arguments),
   t.test("calls_through_any_own_their_arguments", calls_through_any_own_their_arguments),
+  t.test("a_caught_panic_releases_what_it_left", a_caught_panic_releases_what_it_left),
 ]
 
 fn scratch(name: str): str uses env, fs, ffi = t.scratch("ownership/{name}")
@@ -182,6 +183,26 @@ fn moves_keep_every_result() uses env, fs, ffi, time {
     t.check(b.success(), b.describe())
     t.eq(a.stdout, b.stdout, "{name}: with moves vs AUK_NO_MOVES=1")
   }
+}
+
+/// tests/fixtures/unwind.auk: a panic carried to a `catch` releases what the frames it leaves
+/// owned (landing pads) and what the runtime held for them; nothing leaks, run or built, with
+/// moves or without.
+fn a_caught_panic_releases_what_it_left() uses env, fs, ffi, time {
+  let f = t.abs("tests/fixtures/unwind.auk")
+  let want = "23000\n10\n"
+  let a = t.auk().args(["run", f]).setenv("AUK_LEAK_CHECK", "1").output()
+  t.check(a.success(), a.describe())
+  t.eq(a.stdout, want, "auk run")
+  let b = t.auk().args(["run", f]).setenv("AUK_LEAK_CHECK", "1").setenv("AUK_NO_MOVES", "1").output()
+  t.check(b.success(), b.describe())
+  t.eq(b.stdout, want, "auk run, AUK_NO_MOVES=1")
+  let exe = paths.join(scratch("unwind"), "unwind")
+  let c = t.auk().args(["build", f, "-o", exe]).output()
+  t.check(c.success(), c.describe())
+  let r = cmd.new(exe).setenv("AUK_LEAK_CHECK", "1").output()
+  t.check(r.success(), r.describe())
+  t.eq(r.stdout, want, "built")
 }
 
 /// `v = add(v, i)` where `add` copies its parameter into a variable and pushes: `v` is dead

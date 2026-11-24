@@ -46,11 +46,17 @@ All 17 bugs are fixed, along with O1 and O2. Every bug has a regression test, li
   - Operands are now strictly left to right, which needed a change in `packages/graphics/src/font.auk` (B6).
 - **Verification:** `./build.sh --check --test` on the merged result passes. Stage 2 and stage 3 are bit-identical, the runtime unit tests pass 72/72, and the integration tests pass 416/416.
 
+## Follow-up (2026-11-24)
+
+The items left open on 2026-11-20, done on branch `mir-review-fixes`:
+- **User `hash`:** core has a `Hash` shape (`fn hash(self): int`), never automatic. Next to a user `eq` it is used for map keys and `unique()`; `hash_of(x)` hashes any `Eq` value, for writing one from the fields `eq` looks at. Test `user_hash_next_to_user_eq`.
+- **NaN inside lists:** `<` and the rest on lists holding floats are computed in generated code (`pcmp_expr`), so a NaN that decides them makes them false; sorting still uses `auk_arr_cmp` (NaN last). Test `nan_inside_lists_is_unordered`.
+- **Cancellation check:** `short_call` trusts a runtime function only from a list of ones that copy, retain and release (`copies_only`); any other is short only when no argument brings user code, and a user's C function never is.
+- **`old` anywhere in `ensures`:** `collect_olds` walks the whole expression (`visit`), so `old(e)` in an `if`, block, `match` or closure is taken at entry; it was read after the call. Test `old_inside_nested_ensures`.
+- **A caught panic leaked what it unwound:** the lowering marks, at each point, what its scopes own (`mir.Stmt.Cleanup`); codegen makes calls there `invoke`s with landing pads that release it (a chain per cleanup, sharing the enclosing scopes' part); functions are no longer `nounwind` and have unwind tables. The runtime carries a panic to its `catch` by `_Unwind_ForcedUnwind`, and runtime code calling user code (sort) registers what it holds (`auk__hold`). Fallback: a frame without unwind information, or a stack overflow, jumps straight back and leaks as before. `AUK_NO_UNWIND=1` turns it off. Cost: perf suite unchanged (within ±3%); the compiler's `__text` +16%, small programs +50 KB. Linux links `libgcc_s.so.1` for the unwinder (not yet run on Linux). Test `a_caught_panic_releases_what_it_left` (`tests/fixtures/unwind.auk`).
+
 **Still open:**
-- Types with a user `eq` hash to a constant, so maps keyed by them are O(n) per lookup. This is the cost of the B7 fix: such lookups were wrong but fast, and are now right but slow. A real fix needs a user `hash` hook, which is a language decision.
-- A panic caught by `catch` leaks the locals of every frame it unwinds. This was already there before these changes and is not specific to reuse.
-- NaN inside lists is still ordered, because `auk_arr_cmp` is shared with sorting.
-- The cancellation check (`short_call`) decides which runtime functions can run user code by matching their names. A runtime function added later could be classified wrong.
+- Types with a user `eq` but no user `hash` still hash to a constant, so maps keyed by them are O(n) per lookup. Writing `fn hash(x: K): int` (with `hash_of`) fixes it; see "Follow-up" below.
 - O3–O17 have not been done.
 
 ## Summary
@@ -205,7 +211,7 @@ Each entry describes the problem as found. **Proposed fix** is what the review s
   - 50 inserts of `K{name:"x", junk:i}` into a map give `m.len() == 50`; it should be 1.
   - `[K{"a",1}, K{"a",2}].unique().len()` gives 2; it should be 1.
 - **Proposed fix:** when `t` or any part of it has a user `Eq` impl, return a hash that agrees with it (for example a constant 0) instead of deriving one.
-- **Fixed:** with a constant hash, so maps keyed by such types are now O(n) per lookup (see "Still open"). Test `hashes_agree_with_eq`.
+- **Fixed:** with a constant hash, so maps keyed by such types were O(n) per lookup; a user `hash` hook followed on 2026-11-24 ("Follow-up"). Test `hashes_agree_with_eq`.
 
 ### B8. `let Pat = x else e => …` never binds `e` when the pattern is refutable
 - **Location:** `compiler/src/mir/lower.auk:4618–4650`
@@ -279,7 +285,7 @@ Each entry describes the problem as found. **Proposed fix** is what the review s
 - **Location:** `compiler/src/mir/lower.auk:3061–3068` (`rel`).
 - **Status:** CONFIRMED; edge case.
 - **Problem:** `rel` maps `<`, `>` and `>=` onto a three-way `cmp`, which can't express "unordered". So `(nan, 1) > (1.0, 1)` and `>=` are true, while `nan > 1.0` is false (`r2/t12.auk`). Equality is fine.
-- **Fixed:** NaN inside a tuple is unordered, as on its own. Round 2 fixed a regression where a user `cmp` returning a negative int other than -1 broke the ordering. NaN inside lists is still ordered (see "Still open"). Test `places_and_operands_read_in_order`.
+- **Fixed:** NaN inside a tuple is unordered, as on its own. Round 2 fixed a regression where a user `cmp` returning a negative int other than -1 broke the ordering. NaN inside lists followed on 2026-11-24 ("Follow-up"). Test `places_and_operands_read_in_order`.
 
 ### B16. `short_body` misses user code that operators and interpolation run
 - **Location:** `compiler/src/mir/lower.auk:4505–4517`

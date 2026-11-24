@@ -92,7 +92,7 @@ link_exe() {
     esac
     "$linker" --eh-frame-hdr -pie -z relro -z now --export-dynamic -dynamic-linker "$interp" \
       -o "$out" "$crt/Scrt1.o" "$crt/crti.o" ${begin[@]+"${begin[@]}"} "${dirs[@]}" "$@" -lm -lc \
-      ${rtlib:+"$rtlib"} ${end[@]+"${end[@]}"} "$crt/crtn.o"
+      -l:libgcc_s.so.1 ${rtlib:+"$rtlib"} ${end[@]+"${end[@]}"} "$crt/crtn.o"
   fi
 }
 

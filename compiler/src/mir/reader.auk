@@ -131,7 +131,7 @@ pub fn read(text: str): (mir.Program, mir.types.TyInfo)! {
     for _ in 0..np { params.push(num(&r)?) }
     let vars = mtys(&r)?
     let body = stmts(&r)?
-    funcs.push(mir.Func { name, params, ret, vars, body, abi })
+    funcs.push(mir.Func { name, params, ret, vars, body, abi, cleanups: [] })
   }
   expect(&r, "entry")?
   let entry = opt_num(&r)?

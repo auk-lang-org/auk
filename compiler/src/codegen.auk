@@ -89,6 +89,15 @@ pub struct Gen {
   loops: [(llvm.BasicBlock, llvm.BasicBlock)],
   labels: {int: llvm.BasicBlock},
   terminated: bool,
+  /// The `Func.cleanups` in force (`mir.Stmt.Cleanup`; -1: none): a call that may unwind is an
+  /// `invoke` whose landing pad (`pads`, filled after the body) runs it, then resumes.
+  cleanup: int,
+  pads: {int: llvm.BasicBlock},
+  /// The function's first debug location (the landing pads'), and the personality routine.
+  at0: llvm.Metadata?,
+  pers: llvm.Value?,
+  /// Emitting landing pads: runtime calls stay out of line (`intrin`), as they are cold.
+  in_pad: bool,
   // types
   t_i1: llvm.Type,
   t_i8: llvm.Type,
@@ -220,6 +229,11 @@ pub fn new(
     loops: [],
     labels: {},
     terminated: false,
+    cleanup: -1,
+    pads: {},
+    at0: none,
+    pers: none,
+    in_pad: false,
     t_i1: llvm.ir.int1_type_in_context(cx),
     t_i8,
     t_i32: llvm.ir.int32_type_in_context(cx),
@@ -471,12 +485,16 @@ pub fn program(g: var Gen, ex: Exports): ()! uses ffi {
     var set = f.vars.map(_ => false)
     var addr = f.vars.map(_ => false)
     writes(f.body, &set, &addr)
+    for c in f.cleanups { writes(c.map(x => x.1), &set, &addr) }
     let ip = f.params.map(v => f.abi == mir.Abi.Auk && is_agg(g, f.vars[v]) && !set[v] && !addr[v])
     g.inplace.push(ip)
   }
+  // not `nounwind`: a panic carried to a `catch` unwinds through generated code (and the
+  // runtime), running the landing pads of the functions it leaves
   let fattrs = [
-    enum_attr(g, "nounwind"),
     llvm.ir.create_string_attribute(g.cx, "frame-pointer", "all"),
+    // unwind tables (async: any instruction), which the unwinder needs to get through
+    llvm.ir.create_enum_attribute(g.cx, attr_kind("uwtable"), 2),
   ]
   for i, f in prog.funcs {
     let (sig, _, _) = func_sig(&g, i)
@@ -603,6 +621,8 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
   g.loops = []
   g.labels = {}
   g.terminated = false
+  g.cleanup = -1
+  g.pads = {}
   // debug info: the prologue is at the function's first line
   g.sp = none
   var at: llvm.Metadata? = none
@@ -612,6 +632,7 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
     at = a
   }
   llvm.builder.set_current_debug_location2(g.b, at)
+  g.at0 = at
   let allocas = llvm.values.append_basic_block_in_context(g.cx, fv, "allocas")
   let start = llvm.values.append_basic_block_in_context(g.cx, fv, "start")
   llvm.builder.position_builder_at_end(g.ab, allocas)
@@ -619,6 +640,7 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
   var set = f.vars.map(_ => false)
   var addressed = f.vars.map(_ => false)
   writes(f.body, &set, &addressed)
+  for c in f.cleanups { writes(c.map(x => x.1), &set, &addressed) }
   g.addressed = addressed
   // variables (in-place parameters get their incoming pointer below)
   let ips = g.inplace[fi]
@@ -631,6 +653,19 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
     vars.push(if inplace[v] { fv } else { alloca(&g, t) })
   }
   g.vars = vars
+  // what a landing pad may release holds a value or a zero, never stack garbage
+  if f.cleanups.len() > 0 {
+    var zeroed = f.vars.map(_ => false)
+    for c in f.cleanups {
+      for (v, _) in c { zeroed[v] = true }
+    }
+    for v, z in zeroed {
+      if z && !inplace[v] {
+        let size = mir.layout.align_up(max(lay(&g, f.vars[v]).size, 1), 8)
+        let _ = llvm.builder.build_store(g.b, llvm.values.const_null(bytes_ty(g, size)), g.vars[v])
+      }
+    }
+  }
   // parameters
   var k = 0
   match f.abi {
@@ -676,9 +711,93 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
   }
   stmts(&g, f.body)?
   if !g.terminated { ret_default(&g) }
+  landing_pads(&g, f)?
   llvm.builder.position_builder_at_end(g.ab, allocas)
   let _ = llvm.builder.build_br(g.ab, start)
 }
+
+/// The landing pads the body's `invoke`s use. Each stores its exception and goes to the
+/// release chain of its cleanup: one block per variable list, releasing the first variable
+/// (out of line) and going on to the rest's, so cleanups that share their outer variables (the
+/// enclosing scopes') share that code; the empty list's block resumes unwinding.
+fn landing_pads(g: var Gen, f: mir.Func): ()! uses ffi {
+  if g.pads.len() == 0 { return }
+  llvm.values.set_personality_fn(g.fv, personality(&g))
+  let lp_ty = llvm.ir.struct_type_in_context(g.cx, [g.t_ptr, g.t_i32], 0)
+  let exn = llvm.builder.build_alloca(g.ab, lp_ty, "")
+  g.cleanup = -1
+  g.in_pad = true
+  var chain: {[int]: llvm.BasicBlock} = {}
+  var todo: [([(int, mir.Stmt)], llvm.BasicBlock)] = []
+  for (k, blk) in g.pads {
+    switch_to(&g, blk)
+    llvm.builder.set_current_debug_location2(g.b, g.at0)
+    let lp = llvm.builder.build_landing_pad(g.b, lp_ty, none, 0, "")
+    llvm.builder.set_cleanup(lp, 1)
+    let _ = llvm.builder.build_store(g.b, lp, exn)
+    br(g, chain_block(&g, f.cleanups[k], &chain, &todo))
+  }
+  while todo.len() > 0 {
+    let (rels, blk) = todo.pop()!
+    switch_to(&g, blk)
+    llvm.builder.set_current_debug_location2(g.b, g.at0)
+    if rels.len() == 0 {
+      let lp = llvm.builder.build_load2(g.b, lp_ty, exn, "")
+      let _ = llvm.builder.build_resume(g.b, lp)
+    } else {
+      stmt(&g, rels[0].1)?
+      ensure_open(&g)
+      br(g, chain_block(&g, rels.skip(1), &chain, &todo))
+    }
+    g.terminated = true
+  }
+  g.in_pad = false
+}
+
+/// The block releasing `rels` (made, and queued in `todo` to be filled, when first used).
+fn chain_block(g: var Gen, rels: [(int, mir.Stmt)], chain: var {[int]: llvm.BasicBlock}, todo: var [([(int, mir.Stmt)], llvm.BasicBlock)]): llvm.BasicBlock uses ffi {
+  let key = rels.map(x => x.0)
+  match chain.get(key) {
+    some(b) => return b
+    none => {}
+  }
+  let b = new_block(g, if rels.len() == 0 { "resume" } else { "release" })
+  chain[key] = b
+  todo.push((rels, b))
+  b
+}
+
+/// The personality routine of functions with landing pads: the C one (`-fexceptions`), which
+/// runs cleanups and catches nothing (a `catch` is the runtime's recovery point).
+fn personality(g: var Gen): llvm.Value uses ffi {
+  match g.pers {
+    some(p) => return p
+    none => {}
+  }
+  let name = "__gcc_personality_v0"
+  let p = match llvm.ir.get_named_function(g.m, name) {
+    some(p) => p
+    none => llvm.ir.add_function(g.m, name, llvm.ir.function_type(g.t_i32, [], 1))
+  }
+  g.pers = some(p)
+  p
+}
+
+/// The landing pad of cleanup `k` (made when first used).
+fn pad_block(g: var Gen, k: int): llvm.BasicBlock uses ffi {
+  match g.pads.get(k) {
+    some(b) => return b
+    none => {}
+  }
+  let b = new_block(g, "unwind")
+  g.pads[k] = b
+  b
+}
+
+/// Runtime functions that never unwind (they release, retain or free): plain calls even under a
+/// cleanup.
+let NO_UNWIND = ["auk_release", "auk_retain", "auk__free_last", "auk_value_release", "auk_value_retain",
+  "auk_closure_release", "auk_closure_retain", "auk_str_eq", "auk_hash_int", "auk_hash_combine"]
 
 /// A stack slot for a value of type `t` in the entry block, rounded up to whole words (C
 /// results arrive as full words).
@@ -903,6 +1022,10 @@ fn stmt(g: var Gen, s: mir.Stmt): ()! uses ffi {
       switch_to(&g, blk)
       return
     }
+    Cleanup(k) => {
+      g.cleanup = k
+      return
+    }
     _ => {}
   }
   ensure_open(&g)
@@ -951,11 +1074,16 @@ fn stmt(g: var Gen, s: mir.Stmt): ()! uses ffi {
       br(g, head)
       switch_to(&g, head)
       g.loops.push((lat, exit))
+      // the latch was made with the loop: the cleanup in force when it opened is its own
+      let at_open = g.cleanup
       stmts(&g, body)?
       g.loops.pop()
       if !g.terminated { br(g, lat) }
       switch_to(&g, lat)
+      let at_end = g.cleanup
+      g.cleanup = at_open
       stmts(&g, latch)?
+      g.cleanup = at_end
       if !g.terminated { br(g, head) }
       switch_to(&g, exit)
     }
@@ -982,7 +1110,7 @@ fn stmt(g: var Gen, s: mir.Stmt): ()! uses ffi {
       trap(g)
       g.terminated = true
     }
-    Label(_) | Loc(_) => mir.bug("unreachable")
+    Label(_) | Loc(_) | Cleanup(_) => mir.bug("unreachable")
   }
 }
 
@@ -1470,10 +1598,25 @@ fn bin(g: var Gen, op: mir.BOp, a: mir.Ex, b: mir.Ex): llvm.Value uses ffi {
 
 // ---- calls ----
 
-pub fn build_call(g: Gen, sig: Sig, callee: llvm.Value, args: [llvm.Value]): llvm.Value uses ffi {
+pub fn build_call(g: var Gen, sig: Sig, callee: llvm.Value, args: [llvm.Value]): llvm.Value uses ffi {
+  if g.cleanup >= 0 && may_unwind(callee) {
+    let pad = pad_block(&g, g.cleanup)
+    let cont = new_block(g, "cont")
+    let c = llvm.builder.build_invoke2(g.b, sig.ty, callee, args, cont, pad, "")
+    for (k, a) in sig.attrs { llvm.values.add_call_site_attribute(c, k, a) }
+    switch_to(&g, cont)
+    return c
+  }
   let c = llvm.builder.build_call2(g.b, sig.ty, callee, args, "")
   for (k, a) in sig.attrs { llvm.values.add_call_site_attribute(c, k, a) }
   c
+}
+
+/// May a call of `callee` unwind (a panic carried to a `catch`)? All but `NO_UNWIND`.
+fn may_unwind(callee: llvm.Value): bool uses ffi {
+  var n = 0
+  let name = llvm.values.get_value_name2(callee, &n)
+  !NO_UNWIND.contains(name)
 }
 
 fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = match cl {
@@ -1500,13 +1643,13 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
       Auk => {
         let inplace = g.inplace[f]
         let (vals, out) = auk_args(&g, ps, args, func.ret, inplace)
-        let c = build_call(g, sig, target, vals)
+        let c = build_call(&g, sig, target, vals)
         auk_result(g, c, out, func.ret)
       }
       C => {
         let (_, pp, rp) = c_sig(&g, ps, func.ret)
         let (vals, out) = c_args(&g, pp, ps, args, rp, func.ret)
-        let c = build_call(g, sig, target, vals)
+        let c = build_call(&g, sig, target, vals)
         c_result(&g, c, out, rp, func.ret)
       }
     }
@@ -1516,7 +1659,7 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
     let sig = auk_sig(g, ps, ret, none)
     let nothing = ps.map(_ => false)
     let (vals, out) = auk_args(&g, ps, args, ret, nothing)
-    let c = build_call(g, sig, cv, vals)
+    let c = build_call(&g, sig, cv, vals)
     auk_result(g, c, out, ret)
   }
   CPtr(code) => {
@@ -1524,7 +1667,7 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
     let ps = args.map(a => a.ty)
     let (sig, pp, rp) = c_sig(&g, ps, ret)
     let (vals, out) = c_args(&g, pp, ps, args, rp, ret)
-    let c = build_call(g, sig, cv, vals)
+    let c = build_call(&g, sig, cv, vals)
     c_result(&g, c, out, rp, ret)
   }
   CVar(sym, fixed) => {
@@ -1532,7 +1675,7 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
     let (sig, pp, rp) = c_sig_var(&g, ps, ret, fixed)
     let (vals, out) = c_args(&g, pp, ps, args, rp, ret)
     let fv = rt_func(&g, sym, sig)
-    let c = build_call(g, sig, fv, vals)
+    let c = build_call(&g, sig, fv, vals)
     c_result(&g, c, out, rp, ret)
   }
   Rt(sym) => {
@@ -1545,7 +1688,7 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
     let (sig, pp, rp) = c_sig(&g, ps, ret)
     let (vals, out) = c_args(&g, pp, ps, args, rp, ret)
     let fv = rt_func(&g, sym, sig)
-    let c = build_call(g, sig, fv, vals)
+    let c = build_call(&g, sig, fv, vals)
     c_result(&g, c, out, rp, ret)
   }
 }
@@ -1569,7 +1712,7 @@ pub fn rt_func(g: var Gen, sym: str, sig: Sig): llvm.Value uses ffi {
   let f = llvm.ir.add_function(g.m, sym, sig.ty)
   for (k, a) in sig.attrs { llvm.values.add_attribute_at_index(f, k, a) }
   let fx = llvm.ATTRIBUTE_FUNCTION_INDEX
-  llvm.values.add_attribute_at_index(f, fx, enum_attr(g, "nounwind"))
+  if NO_UNWIND.contains(sym) { llvm.values.add_attribute_at_index(f, fx, enum_attr(g, "nounwind")) }
   if NORETURN.contains(sym) {
     llvm.values.add_attribute_at_index(f, fx, enum_attr(g, "noreturn"))
     llvm.values.add_attribute_at_index(f, fx, enum_attr(g, "cold"))

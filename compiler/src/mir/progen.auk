@@ -163,6 +163,9 @@ pub struct Gen {
   embeds: {str: [int]},
   /// Move locals at their last use (design/ownership-plan.md; off with AUK_NO_MOVES).
   moves: bool,
+  /// A panic carried to a `catch` releases what the functions it leaves own (landing pads,
+  /// `mir.Stmt.Cleanup`; off with AUK_NO_UNWIND).
+  unwind: bool,
   /// Debugging moves: make only the first `move_limit` moves (-1: all; AUK_MOVES_LIMIT), and
   /// with `move_log` (AUK_MOVES_LOG) record where each one is.
   move_limit: int,
@@ -249,6 +252,7 @@ pub fn new(tp: typed.TypedProgram, mode: Mode): Gen {
     lines: false,
     embeds: {},
     moves: true,
+    unwind: true,
     move_limit: -1,
     move_count: 0,
     move_log: false,
@@ -287,7 +291,7 @@ pub fn needs_rc(g: var Gen, t: types.Ty): bool = mir.types.needs_rc(g.info, &g.r
 /// Declare a function (its body is defined later with `define`).
 pub fn declare(g: var Gen, name: str, params: [mir.MTy], ret: mir.MTy, abi: mir.Abi): int {
   let n = params.len()
-  g.prog.funcs.push(mir.Func { name, params: (0..n), ret, vars: params, body: [], abi })
+  g.prog.funcs.push(mir.Func { name, params: (0..n), ret, vars: params, body: [], abi, cleanups: [] })
   g.prog.funcs.len() - 1
 }
 
@@ -304,6 +308,7 @@ pub fn define(g: var Gen, f: int, b: mir.Body) {
   let (body, vars) = b2.finish()
   g.prog.funcs[f].body = body
   g.prog.funcs[f].vars = vars
+  g.prog.funcs[f].cleanups = b2.cleanups
 }
 
 pub fn func_ret(g: var Gen, f: int): mir.MTy = g.prog.funcs[f].ret

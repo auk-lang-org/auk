@@ -167,6 +167,11 @@ pub extern fn get_personality_fn(
   func: llvm.Value,
 ): llvm.Value? = "LLVMValueRef LLVMGetPersonalityFn(LLVMValueRef Fn)"
 
+pub extern fn set_personality_fn(
+  func: llvm.Value,
+  personality_fn: llvm.Value,
+) = "void LLVMSetPersonalityFn(LLVMValueRef Fn, LLVMValueRef PersonalityFn)"
+
 pub extern fn get_undef(ty: llvm.Type): llvm.Value = "LLVMValueRef LLVMGetUndef(LLVMTypeRef Ty)"
 
 pub extern fn get_value_name2(

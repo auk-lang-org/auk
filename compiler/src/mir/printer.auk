@@ -386,6 +386,7 @@ fn stmt(pr: var Printer, s: mir.Stmt, ind: int, out: var [str]) {
       out.push("{pad}return {x};\n")
     }
     Unreachable => out.push("{pad}__builtin_unreachable();\n")
+    Cleanup(_) => {}
     Loc(i) => match pr.p.locs.get(i) {
       some((f, l, c)) => out.push("{pad}// {f}:{l}:{c}\n")
       none => {}

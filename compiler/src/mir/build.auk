@@ -57,6 +57,7 @@ pub fn generate(
   var g = new_gen(tp, mode, emb)
   g.imprints = imprints
   g.moves = !posix.env_set("AUK_NO_MOVES")
+  g.unwind = !posix.env_set("AUK_NO_UNWIND")
   g.move_limit = int.parse(posix.env_str("AUK_MOVES_LIMIT") else "-1") else -1
   g.move_log = posix.env_set("AUK_MOVES_LOG")
   g.trace = mir.progen.Trace { debug: false, lines: false, ..trace }

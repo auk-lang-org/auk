@@ -9,6 +9,8 @@ extern fn auk__xrealloc(p: raw.Ptr<u8>, n: usize): raw.Ptr<u8> = "void *auk__xre
 // _Noreturn: `never` is core's only (TODO(dialect)), so their callers say `raw.unreachable()`
 extern fn auk__panic_sb(loc: raw.Ptr<u8>, b: raw.Ptr<abi.StrBuf>) = "void auk__panic_sb(const char *, void *)"
 extern fn auk__show_exhausted(): bool = "bool auk__show_exhausted(void)"
+extern fn auk__hold(p: raw.Ptr<()>, free: bool, at: raw.Ptr<()>) = "void auk__hold(void *, bool, void *)"
+extern fn auk__unhold(n: i64) = "void auk__unhold(int64_t)"
 extern fn auk__sb_put_cstr(b: raw.Ptr<abi.StrBuf>, s: raw.Ptr<u8>) = "void auk__sb_put_cstr(void *, const char *)"
 extern fn auk_sb_int(b: raw.Ptr<abi.StrBuf>, v: i64) = "void auk_sb_int(void *, int64_t)"
 extern fn auk_sb_char(b: raw.Ptr<abi.StrBuf>, c: u32) = "void auk_sb_char(void *, uint32_t)"
@@ -798,7 +800,11 @@ export fn auk_arr_sort(pa: raw.Ptr<raw.Ptr<abi.Arr>>) uses raw, ffi {
     perm.at(i) = i
     i += 1
   }
+  // a user cmp may panic: then a `catch` frees these (recover.auk)
+  auk__hold(raw.cast(perm), true, raw.cast(raw.addr_of(&i)))
+  auk__hold(raw.cast(ptmp), true, raw.cast(raw.addr_of(&i)))
   merge_perm(perm, ptmp, n, a.data, i64(size), cmp)
+  auk__unhold(2)
   let sorted = auk__xmalloc(usize(n) * size)
   var k: i64 = 0
   while k < n {
@@ -813,7 +819,10 @@ export fn auk_arr_sort(pa: raw.Ptr<raw.Ptr<abi.Arr>>) uses raw, ffi {
 
 export fn auk_arr_sorted(a: raw.Ptr<abi.Arr>): raw.Ptr<abi.Arr> uses raw, ffi {
   var c = auk_arr_copy(a)
+  // the copy is unique: sorting it keeps it in place; a user cmp's panic releases it
+  auk__hold(raw.cast(c), false, raw.cast(raw.addr_of(&c)))
   auk_arr_sort(raw.addr_of(&c))
+  auk__unhold(1)
   c
 }
 

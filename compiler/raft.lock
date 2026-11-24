@@ -5,4 +5,4 @@ name = "llvm"
 version = "0.1.0"
 source = "path:../packages/llvm"
 effects = ["ffi"]
-checksum = "sha256:e0e40af08ca0025cb11a0fa0738d63b98284f341e79bd8608860631d78f97b47"
+checksum = "sha256:376a1b67a1d1053d67db3c668784bb830d2786183b2a1cec97bcbb4e3d040799"

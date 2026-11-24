@@ -24,7 +24,7 @@ fn is_int(e: mir.Ex): bool = match e.ty {
 
 /// Compile runtime call `sym(args)` inline, if it is one of the known ones.
 pub fn rt_inline(g: var codegen.Gen, sym: str, args: [mir.Ex], ret: mir.MTy): codegen.V? uses ffi {
-  if !g.inline_rt { return none }
+  if !g.inline_rt || g.in_pad { return none }
   let n = args.len()
   let b = g.b
   let i64 = g.t_i64
@@ -310,7 +310,7 @@ fn slow_call(
   let ps = args.map(a => a.ty)
   let (sig, _, _) = codegen.c_sig(&g, ps, ret)
   let f = codegen.rt_func(&g, sym, sig)
-  codegen.build_call(g, sig, f, vals)
+  codegen.build_call(&g, sig, f, vals)
 }
 
 /// `auk_arr_len`: a list's length (0 for NULL).
@@ -406,7 +406,7 @@ fn rc_update(
     llvm.builder.build_fence(g.b, llvm.ATOMIC_ORDERING_ACQUIRE, 0, "")
     let (sig, _, _) = codegen.c_sig(&g, [mir.void_ptr()], mir.MTy.Void)
     let f = codegen.rt_func(&g, "auk__free_last", sig)
-    codegen.build_call(g, sig, f, [p])
+    codegen.build_call(&g, sig, f, [p])
     codegen.br(g, done)
   }
   codegen.switch_to(&g, done)
