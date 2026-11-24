@@ -51,50 +51,258 @@ extern fn dispatch_data_create(buf: raw.Ptr<u8>, size: usize, q: raw.Ptr<()>, de
 extern fn dispatch_data_get_size(d: raw.Ptr<()>): usize = "size_t dispatch_data_get_size(void *)"
 extern fn dispatch_data_apply(d: raw.Ptr<()>, applier: raw.Ptr<()>): bool = "bool dispatch_data_apply(void *, void *)"
 
-// Network.framework
-extern fn nw_release(o: raw.Ptr<()>) = "void nw_release(void *)"
-extern fn nw_endpoint_create_host(host: raw.Ptr<u8>, port: raw.Ptr<u8>): raw.Ptr<()> =
-  "void *nw_endpoint_create_host(const char *, const char *)"
-extern fn nw_parameters_create_secure_tcp(configure_tls: raw.Ptr<()>, configure_tcp: raw.Ptr<()>): raw.Ptr<()> =
-  "void *nw_parameters_create_secure_tcp(void *, void *)"
-extern fn nw_tls_copy_sec_protocol_options(o: raw.Ptr<()>): raw.Ptr<()> = "void *nw_tls_copy_sec_protocol_options(void *)"
-extern fn nw_tcp_options_set_connection_timeout(o: raw.Ptr<()>, secs: u32) =
-  "void nw_tcp_options_set_connection_timeout(void *, uint32_t)"
-extern fn nw_connection_create(ep: raw.Ptr<()>, params: raw.Ptr<()>): raw.Ptr<()> = "void *nw_connection_create(void *, void *)"
-extern fn nw_connection_set_queue(c: raw.Ptr<()>, q: raw.Ptr<()>) = "void nw_connection_set_queue(void *, void *)"
-extern fn nw_connection_set_state_changed_handler(c: raw.Ptr<()>, handler: raw.Ptr<()>) =
-  "void nw_connection_set_state_changed_handler(void *, void *)"
-extern fn nw_connection_start(c: raw.Ptr<()>) = "void nw_connection_start(void *)"
-extern fn nw_connection_cancel(c: raw.Ptr<()>) = "void nw_connection_cancel(void *)"
-extern fn nw_connection_receive(c: raw.Ptr<()>, min: u32, max: u32, completion: raw.Ptr<()>) =
-  "void nw_connection_receive(void *, uint32_t, uint32_t, void *)"
-extern fn nw_connection_send(c: raw.Ptr<()>, content: raw.Ptr<()>, ctx: raw.Ptr<()>, is_complete: bool, completion: raw.Ptr<()>) =
-  "void nw_connection_send(void *, void *, void *, bool, void *)"
-extern fn nw_error_get_error_domain(e: raw.Ptr<()>): i32 = "int nw_error_get_error_domain(void *)"
-extern fn nw_error_get_error_code(e: raw.Ptr<()>): i32 = "int nw_error_get_error_code(void *)"
-/// NW_CONNECTION_DEFAULT_STREAM_CONTEXT
-extern var nw_default_stream: raw.Ptr<()> = "_nw_content_context_default_stream"
+// Network.framework, Security.framework and CoreFoundation: loaded with dlopen on the first TLS
+// connection (`nw_ready`), not linked, so a program that makes none doesn't load them at startup
+// (about 1.5 ms). Each function keeps its name, as a wrapper over the loaded pointer.
+extern fn dlopen(path: raw.Ptr<u8>, mode: i32): raw.Ptr<()> = "void *dlopen(const char *, int)"
+extern fn dlsym(handle: raw.Ptr<()>, name: raw.Ptr<u8>): raw.Ptr<()> = "void *dlsym(void *, const char *)"
+extern fn pthread_once(once: raw.Ptr<cfacts.PthreadOnce>, f: raw.Fn<() => ()>): i32 = "int pthread_once(pthread_once_t *, void (*)(void))"
 
-// Security.framework and CoreFoundation
-extern fn sec_protocol_options_set_min_tls_protocol_version(o: raw.Ptr<()>, v: u16) =
-  "void sec_protocol_options_set_min_tls_protocol_version(void *, uint16_t)"
-extern fn sec_protocol_options_set_max_tls_protocol_version(o: raw.Ptr<()>, v: u16) =
-  "void sec_protocol_options_set_max_tls_protocol_version(void *, uint16_t)"
-extern fn sec_protocol_options_set_tls_is_fallback_attempt(o: raw.Ptr<()>, on: bool) =
-  "void sec_protocol_options_set_tls_is_fallback_attempt(void *, bool)"
-extern fn sec_protocol_options_set_verify_block(o: raw.Ptr<()>, verify: raw.Ptr<()>, q: raw.Ptr<()>) =
-  "void sec_protocol_options_set_verify_block(void *, void *, void *)"
-extern fn sec_trust_copy_ref(t: raw.Ptr<()>): raw.Ptr<()> = "void *sec_trust_copy_ref(void *)"
-extern fn SecPolicyCreateSSL(server: bool, host: raw.Ptr<()>): raw.Ptr<()> = "void *SecPolicyCreateSSL(bool, void *)"
-extern fn SecTrustSetPolicies(t: raw.Ptr<()>, policies: raw.Ptr<()>): i32 = "int SecTrustSetPolicies(void *, void *)"
-extern fn SecTrustEvaluateWithError(t: raw.Ptr<()>, e: raw.Ptr<raw.Ptr<()>>): bool = "bool SecTrustEvaluateWithError(void *, void *)"
-extern fn CFStringCreateWithCString(alloc: raw.Ptr<()>, s: raw.Ptr<u8>, enc: u32): raw.Ptr<()> =
-  "void *CFStringCreateWithCString(void *, const char *, uint32_t)"
-extern fn CFStringGetCString(s: raw.Ptr<()>, buf: raw.Ptr<u8>, size: i64, enc: u32): bool =
-  "bool CFStringGetCString(void *, char *, int64_t, uint32_t)"
-extern fn CFErrorGetCode(e: raw.Ptr<()>): i64 = "int64_t CFErrorGetCode(void *)"
-extern fn CFErrorCopyDescription(e: raw.Ptr<()>): raw.Ptr<()> = "void *CFErrorCopyDescription(void *)"
-extern fn CFRelease(o: raw.Ptr<()>) = "void CFRelease(const void *)"
+raw struct NwApi {
+  nw_release: raw.Fn<(raw.Ptr<()>) => ()>,
+  nw_endpoint_create_host: raw.Fn<(raw.Ptr<u8>, raw.Ptr<u8>) => raw.Ptr<()>>,
+  nw_parameters_create_secure_tcp: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => raw.Ptr<()>>,
+  nw_tls_copy_sec_protocol_options: raw.Fn<(raw.Ptr<()>) => raw.Ptr<()>>,
+  nw_tcp_options_set_connection_timeout: raw.Fn<(raw.Ptr<()>, u32) => ()>,
+  nw_connection_create: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => raw.Ptr<()>>,
+  nw_connection_set_queue: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => ()>,
+  nw_connection_set_state_changed_handler: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => ()>,
+  nw_connection_start: raw.Fn<(raw.Ptr<()>) => ()>,
+  nw_connection_cancel: raw.Fn<(raw.Ptr<()>) => ()>,
+  nw_connection_receive: raw.Fn<(raw.Ptr<()>, u32, u32, raw.Ptr<()>) => ()>,
+  nw_connection_send: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>, raw.Ptr<()>, bool, raw.Ptr<()>) => ()>,
+  nw_error_get_error_domain: raw.Fn<(raw.Ptr<()>) => i32>,
+  nw_error_get_error_code: raw.Fn<(raw.Ptr<()>) => i32>,
+  sec_protocol_options_set_min_tls_protocol_version: raw.Fn<(raw.Ptr<()>, u16) => ()>,
+  sec_protocol_options_set_max_tls_protocol_version: raw.Fn<(raw.Ptr<()>, u16) => ()>,
+  sec_protocol_options_set_tls_is_fallback_attempt: raw.Fn<(raw.Ptr<()>, bool) => ()>,
+  sec_protocol_options_set_verify_block: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>, raw.Ptr<()>) => ()>,
+  sec_trust_copy_ref: raw.Fn<(raw.Ptr<()>) => raw.Ptr<()>>,
+  SecPolicyCreateSSL: raw.Fn<(bool, raw.Ptr<()>) => raw.Ptr<()>>,
+  SecTrustSetPolicies: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => i32>,
+  SecTrustEvaluateWithError: raw.Fn<(raw.Ptr<()>, raw.Ptr<raw.Ptr<()>>) => bool>,
+  CFStringCreateWithCString: raw.Fn<(raw.Ptr<()>, raw.Ptr<u8>, u32) => raw.Ptr<()>>,
+  CFStringGetCString: raw.Fn<(raw.Ptr<()>, raw.Ptr<u8>, i64, u32) => bool>,
+  CFErrorGetCode: raw.Fn<(raw.Ptr<()>) => i64>,
+  CFErrorCopyDescription: raw.Fn<(raw.Ptr<()>) => raw.Ptr<()>>,
+  CFRelease: raw.Fn<(raw.Ptr<()>) => ()>,
+  /// NW_CONNECTION_DEFAULT_STREAM_CONTEXT (the value of `_nw_content_context_default_stream`)
+  default_stream: raw.Ptr<()>,
+}
+
+raw var nw: NwApi = NwApi {}
+raw var nw_ok: bool = false
+raw var nw_once: cfacts.PthreadOnce = cfacts.PTHREAD_ONCE_INIT
+
+fn nw_load() uses raw, ffi {
+  let net = dlopen("/System/Library/Frameworks/Network.framework/Network", cfacts.RTLD_LAZY)
+  let sec = dlopen("/System/Library/Frameworks/Security.framework/Security", cfacts.RTLD_LAZY)
+  let cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", cfacts.RTLD_LAZY)
+  if net.is_null() || sec.is_null() || cf.is_null() {
+    return
+  }
+  let a = raw.addr_of(&nw)
+  a.nw_release = raw.cast(dlsym(net, "nw_release"))
+  a.nw_endpoint_create_host = raw.cast(dlsym(net, "nw_endpoint_create_host"))
+  a.nw_parameters_create_secure_tcp = raw.cast(dlsym(net, "nw_parameters_create_secure_tcp"))
+  a.nw_tls_copy_sec_protocol_options = raw.cast(dlsym(net, "nw_tls_copy_sec_protocol_options"))
+  a.nw_tcp_options_set_connection_timeout = raw.cast(dlsym(net, "nw_tcp_options_set_connection_timeout"))
+  a.nw_connection_create = raw.cast(dlsym(net, "nw_connection_create"))
+  a.nw_connection_set_queue = raw.cast(dlsym(net, "nw_connection_set_queue"))
+  a.nw_connection_set_state_changed_handler = raw.cast(dlsym(net, "nw_connection_set_state_changed_handler"))
+  a.nw_connection_start = raw.cast(dlsym(net, "nw_connection_start"))
+  a.nw_connection_cancel = raw.cast(dlsym(net, "nw_connection_cancel"))
+  a.nw_connection_receive = raw.cast(dlsym(net, "nw_connection_receive"))
+  a.nw_connection_send = raw.cast(dlsym(net, "nw_connection_send"))
+  a.nw_error_get_error_domain = raw.cast(dlsym(net, "nw_error_get_error_domain"))
+  a.nw_error_get_error_code = raw.cast(dlsym(net, "nw_error_get_error_code"))
+  a.sec_protocol_options_set_min_tls_protocol_version = raw.cast(dlsym(sec, "sec_protocol_options_set_min_tls_protocol_version"))
+  a.sec_protocol_options_set_max_tls_protocol_version = raw.cast(dlsym(sec, "sec_protocol_options_set_max_tls_protocol_version"))
+  a.sec_protocol_options_set_tls_is_fallback_attempt = raw.cast(dlsym(sec, "sec_protocol_options_set_tls_is_fallback_attempt"))
+  a.sec_protocol_options_set_verify_block = raw.cast(dlsym(sec, "sec_protocol_options_set_verify_block"))
+  a.sec_trust_copy_ref = raw.cast(dlsym(sec, "sec_trust_copy_ref"))
+  a.SecPolicyCreateSSL = raw.cast(dlsym(sec, "SecPolicyCreateSSL"))
+  a.SecTrustSetPolicies = raw.cast(dlsym(sec, "SecTrustSetPolicies"))
+  a.SecTrustEvaluateWithError = raw.cast(dlsym(sec, "SecTrustEvaluateWithError"))
+  a.CFStringCreateWithCString = raw.cast(dlsym(cf, "CFStringCreateWithCString"))
+  a.CFStringGetCString = raw.cast(dlsym(cf, "CFStringGetCString"))
+  a.CFErrorGetCode = raw.cast(dlsym(cf, "CFErrorGetCode"))
+  a.CFErrorCopyDescription = raw.cast(dlsym(cf, "CFErrorCopyDescription"))
+  a.CFRelease = raw.cast(dlsym(cf, "CFRelease"))
+  let ds: raw.Ptr<raw.Ptr<()>> = raw.cast(dlsym(net, "_nw_content_context_default_stream"))
+  if ds.is_null() {
+    return
+  }
+  a.default_stream = ds.load()
+  nw_ok = !a.nw_release.is_null() &&
+    !a.nw_endpoint_create_host.is_null() &&
+    !a.nw_parameters_create_secure_tcp.is_null() &&
+    !a.nw_tls_copy_sec_protocol_options.is_null() &&
+    !a.nw_tcp_options_set_connection_timeout.is_null() &&
+    !a.nw_connection_create.is_null() &&
+    !a.nw_connection_set_queue.is_null() &&
+    !a.nw_connection_set_state_changed_handler.is_null() &&
+    !a.nw_connection_start.is_null() &&
+    !a.nw_connection_cancel.is_null() &&
+    !a.nw_connection_receive.is_null() &&
+    !a.nw_connection_send.is_null() &&
+    !a.nw_error_get_error_domain.is_null() &&
+    !a.nw_error_get_error_code.is_null() &&
+    !a.sec_protocol_options_set_min_tls_protocol_version.is_null() &&
+    !a.sec_protocol_options_set_max_tls_protocol_version.is_null() &&
+    !a.sec_protocol_options_set_tls_is_fallback_attempt.is_null() &&
+    !a.sec_protocol_options_set_verify_block.is_null() &&
+    !a.sec_trust_copy_ref.is_null() &&
+    !a.SecPolicyCreateSSL.is_null() &&
+    !a.SecTrustSetPolicies.is_null() &&
+    !a.SecTrustEvaluateWithError.is_null() &&
+    !a.CFStringCreateWithCString.is_null() &&
+    !a.CFStringGetCString.is_null() &&
+    !a.CFErrorGetCode.is_null() &&
+    !a.CFErrorCopyDescription.is_null() &&
+    !a.CFRelease.is_null()
+}
+
+/// Load the frameworks (once); false if they can't be.
+fn nw_ready(): bool uses raw, ffi {
+  let _ = pthread_once(raw.addr_of(&nw_once), raw.fn_of(nw_load))
+  nw_ok
+}
+
+fn nw_release(o: raw.Ptr<()>) uses raw {
+  let f = nw.nw_release
+  f(o)
+}
+
+fn nw_endpoint_create_host(host: raw.Ptr<u8>, port: raw.Ptr<u8>): raw.Ptr<()> uses raw {
+  let f = nw.nw_endpoint_create_host
+  f(host, port)
+}
+
+fn nw_parameters_create_secure_tcp(configure_tls: raw.Ptr<()>, configure_tcp: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.nw_parameters_create_secure_tcp
+  f(configure_tls, configure_tcp)
+}
+
+fn nw_tls_copy_sec_protocol_options(o: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.nw_tls_copy_sec_protocol_options
+  f(o)
+}
+
+fn nw_tcp_options_set_connection_timeout(o: raw.Ptr<()>, secs: u32) uses raw {
+  let f = nw.nw_tcp_options_set_connection_timeout
+  f(o, secs)
+}
+
+fn nw_connection_create(ep: raw.Ptr<()>, params: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.nw_connection_create
+  f(ep, params)
+}
+
+fn nw_connection_set_queue(c: raw.Ptr<()>, q: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_set_queue
+  f(c, q)
+}
+
+fn nw_connection_set_state_changed_handler(c: raw.Ptr<()>, handler: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_set_state_changed_handler
+  f(c, handler)
+}
+
+fn nw_connection_start(c: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_start
+  f(c)
+}
+
+fn nw_connection_cancel(c: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_cancel
+  f(c)
+}
+
+fn nw_connection_receive(c: raw.Ptr<()>, min: u32, max: u32, completion: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_receive
+  f(c, min, max, completion)
+}
+
+fn nw_connection_send(c: raw.Ptr<()>, content: raw.Ptr<()>, ctx: raw.Ptr<()>, is_complete: bool, completion: raw.Ptr<()>) uses raw {
+  let f = nw.nw_connection_send
+  f(c, content, ctx, is_complete, completion)
+}
+
+fn nw_error_get_error_domain(e: raw.Ptr<()>): i32 uses raw {
+  let f = nw.nw_error_get_error_domain
+  f(e)
+}
+
+fn nw_error_get_error_code(e: raw.Ptr<()>): i32 uses raw {
+  let f = nw.nw_error_get_error_code
+  f(e)
+}
+
+fn sec_protocol_options_set_min_tls_protocol_version(o: raw.Ptr<()>, v: u16) uses raw {
+  let f = nw.sec_protocol_options_set_min_tls_protocol_version
+  f(o, v)
+}
+
+fn sec_protocol_options_set_max_tls_protocol_version(o: raw.Ptr<()>, v: u16) uses raw {
+  let f = nw.sec_protocol_options_set_max_tls_protocol_version
+  f(o, v)
+}
+
+fn sec_protocol_options_set_tls_is_fallback_attempt(o: raw.Ptr<()>, on: bool) uses raw {
+  let f = nw.sec_protocol_options_set_tls_is_fallback_attempt
+  f(o, on)
+}
+
+fn sec_protocol_options_set_verify_block(o: raw.Ptr<()>, verify: raw.Ptr<()>, q: raw.Ptr<()>) uses raw {
+  let f = nw.sec_protocol_options_set_verify_block
+  f(o, verify, q)
+}
+
+fn sec_trust_copy_ref(t: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.sec_trust_copy_ref
+  f(t)
+}
+
+fn SecPolicyCreateSSL(server: bool, host: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.SecPolicyCreateSSL
+  f(server, host)
+}
+
+fn SecTrustSetPolicies(t: raw.Ptr<()>, policies: raw.Ptr<()>): i32 uses raw {
+  let f = nw.SecTrustSetPolicies
+  f(t, policies)
+}
+
+fn SecTrustEvaluateWithError(t: raw.Ptr<()>, e: raw.Ptr<raw.Ptr<()>>): bool uses raw {
+  let f = nw.SecTrustEvaluateWithError
+  f(t, e)
+}
+
+fn CFStringCreateWithCString(alloc: raw.Ptr<()>, s: raw.Ptr<u8>, enc: u32): raw.Ptr<()> uses raw {
+  let f = nw.CFStringCreateWithCString
+  f(alloc, s, enc)
+}
+
+fn CFStringGetCString(s: raw.Ptr<()>, buf: raw.Ptr<u8>, size: i64, enc: u32): bool uses raw {
+  let f = nw.CFStringGetCString
+  f(s, buf, size, enc)
+}
+
+fn CFErrorGetCode(e: raw.Ptr<()>): i64 uses raw {
+  let f = nw.CFErrorGetCode
+  f(e)
+}
+
+fn CFErrorCopyDescription(e: raw.Ptr<()>): raw.Ptr<()> uses raw {
+  let f = nw.CFErrorCopyDescription
+  f(e)
+}
+
+fn CFRelease(o: raw.Ptr<()>) uses raw {
+  let f = nw.CFRelease
+  f(o)
+}
 
 // the SDK's constants
 raw let NW_DOMAIN_POSIX: i32 = 1 // nw_error_domain_posix
@@ -378,7 +586,7 @@ fn tls_cfg_invoke(b: raw.Ptr<TlsCfgBlock>, opts: raw.Ptr<()>) uses raw, ffi {
 
 // --- the TCP configure block: no captures, so a global literal (never copied, never freed)
 
-fn tcp_cfg_invoke(b: raw.Ptr<BlockHdr>, opts: raw.Ptr<()>) uses ffi {
+fn tcp_cfg_invoke(b: raw.Ptr<BlockHdr>, opts: raw.Ptr<()>) uses raw {
   nw_tcp_options_set_connection_timeout(opts, 30)
 }
 
@@ -533,6 +741,9 @@ pub export fn auk_net_tls(host: raw.Ptr<abi.Str>, port: i64): abi.ResConn uses r
   let bad = tls.check_args(h, port)
   if !bad.is_null() {
     return tls.conn_err(bad)
+  }
+  if !nw_ready() {
+    return tls.conn_err(tls.host_err(h, port, ": cannot load Network.framework", raw.null(), 0))
   }
   var ports_buf = tls.Buf24 {}
   let ports: raw.Ptr<u8> = raw.cast(raw.addr_of(&ports_buf))
@@ -726,7 +937,7 @@ pub export fn auk__tls_write(p: raw.Ptr<()>, buf: raw.Ptr<u8>, n: i64): abi.ResU
   let data = dispatch_data_create(buf, usize(n), raw.null(), raw.null())
   let op = nw_op_new()
   var sb = OpBlock { h: stack_hdr(raw.cast(raw.fn_of(send_invoke)), raw.cast(raw.addr_of(&send_desc)), true), op: op }
-  nw_connection_send(t.conn, data, nw_default_stream, false, raw.cast(raw.addr_of(&sb)))
+  nw_connection_send(t.conn, data, nw.default_stream, false, raw.cast(raw.addr_of(&sb)))
   dispatch_release(data)
   if !nw_wait(op.done) {
     nw_op_drop(op)

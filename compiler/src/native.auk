@@ -33,10 +33,11 @@ fn write_mem(path: str, p: ffi.Ptr, n: int): ()! uses ffi {
 
 extern fn c_dladdr(addr: ffi.Ptr, info: ffi.Ptr): int = "int dladdr(const void *, void *)"
 
-/// Libraries the runtime needs besides libc and libm: the system TLS (macOS), dlopen and threads
-/// (Linux; part of libSystem on macOS).
+/// Libraries the runtime needs besides libc and libm: dlopen and threads (Linux; part of
+/// libSystem on macOS). The system TLS frameworks (macOS) are loaded with dlopen on the first
+/// TLS connection, not linked: loading them costs every program about 1.5 ms at startup.
 fn link_libs(macos: bool): [str] = if macos {
-  ["-framework", "CoreFoundation", "-framework", "Security", "-framework", "Network"]
+  []
 } else {
   ["-ldl", "-lpthread"]
 }
