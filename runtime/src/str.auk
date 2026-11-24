@@ -235,10 +235,39 @@ pub fn sb_reserve(b: raw.Ptr<abi.StrBuf>, extra: i64) uses raw, ffi {
 }
 
 /// Append n bytes, outside the show budget (whole strings, message text).
+/// Copy n bytes from src to dst (not overlapping): up to 16 inline, in words (the first and the
+/// last, overlapping each other), a call to memcpy only for more. Strings are mostly short, and
+/// the call costs more than the copy.
+pub fn copy_bytes(dst: raw.Ptr<u8>, src: raw.Ptr<u8>, n: i64) uses raw {
+  if n >= 8 {
+    if n > 16 {
+      raw.copy(dst, src, n)
+      return
+    }
+    let a = word8(src)
+    let z = word8(src.offset(n - 8))
+    raw.copy(dst, raw.addr_of(&a), 8)
+    raw.copy(dst.offset(n - 8), raw.addr_of(&z), 8)
+    return
+  }
+  if n >= 4 {
+    let a = word4(src)
+    let z = word4(src.offset(n - 4))
+    raw.copy(dst, raw.addr_of(&a), 4)
+    raw.copy(dst.offset(n - 4), raw.addr_of(&z), 4)
+    return
+  }
+  var i: i64 = 0
+  while i < n {
+    dst.at(i) = src.at(i)
+    i += 1
+  }
+}
+
 pub inline export fn auk__sb_put(b: raw.Ptr<abi.StrBuf>, p: raw.Ptr<u8>, n: i64) uses raw, ffi {
   if n <= 0 { return }
   sb_reserve(b, n)
-  raw.copy(sb_data(b).offset(b.len), p, n)
+  copy_bytes(sb_data(b).offset(b.len), p, n)
   b.len += n
 }
 
@@ -311,7 +340,7 @@ pub export fn auk__err_sb(b: raw.Ptr<abi.StrBuf>): raw.Ptr<abi.Err> uses raw, ff
 /// A string from n bytes at p whose metadata is already known.
 pub inline export fn auk__str_raw(p: raw.Ptr<u8>, n: i64, chars: i64, ascii: bool): raw.Ptr<abi.Str> uses raw, ffi {
   let s: raw.Ptr<abi.Str> = raw.cast(rc.auk__alloc_nz(raw.size_of<abi.Str>() + usize(n) + 1, abi.K_STR))
-  if n > 0 { raw.copy(s.data, p, n) }
+  copy_bytes(s.data, p, n)
   s.data.at(n) = 0
   s.len_bytes = n
   s.len_chars = chars
@@ -540,8 +569,8 @@ pub inline export fn auk_str_concat(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>): r
   let na = slen(a)
   let nb = slen(b)
   let s: raw.Ptr<abi.Str> = raw.cast(rc.auk__alloc_nz(raw.size_of<abi.Str>() + usize(na + nb) + 1, abi.K_STR))
-  raw.copy(s.data, sdata(a), na)
-  raw.copy(s.data.offset(na), sdata(b), nb)
+  copy_bytes(s.data, sdata(a), na)
+  copy_bytes(s.data.offset(na), sdata(b), nb)
   s.data.at(na + nb) = 0
   s.len_bytes = na + nb
   s.len_chars = auk_str_len(a) + auk_str_len(b)
@@ -557,10 +586,10 @@ pub export fn auk_str_concat4(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>, c: raw.P
   let nd = slen(d)
   let n = na + nb + nc + nd
   let s: raw.Ptr<abi.Str> = raw.cast(rc.auk__alloc_nz(raw.size_of<abi.Str>() + usize(n) + 1, abi.K_STR))
-  raw.copy(s.data, sdata(a), na)
-  raw.copy(s.data.offset(na), sdata(b), nb)
-  raw.copy(s.data.offset(na + nb), sdata(c), nc)
-  raw.copy(s.data.offset(na + nb + nc), sdata(d), nd)
+  copy_bytes(s.data, sdata(a), na)
+  copy_bytes(s.data.offset(na), sdata(b), nb)
+  copy_bytes(s.data.offset(na + nb), sdata(c), nc)
+  copy_bytes(s.data.offset(na + nb + nc), sdata(d), nd)
   s.data.at(n) = 0
   s.len_bytes = n
   s.len_chars = auk_str_len(a) + auk_str_len(b) + auk_str_len(c) + auk_str_len(d)
