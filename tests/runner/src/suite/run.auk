@@ -58,6 +58,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("string_sums", string_sums),
   t.test("small_lists_inline", small_lists_inline),
   t.test("picking_from_a_literal_list", picking_from_a_literal_list),
+  t.test("for_over_chars", for_over_chars),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1141,6 +1142,28 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// `for c in s.chars()` walks the string without building its list of chars: non-ASCII text,
+/// the index, `continue` and `break`, and a body that reassigns the string all as before.
+fn for_over_chars() uses env, fs, ffi, time {
+  expect_out("for_chars", r"""
+      fn main() {
+        var s = "aé€😀b"
+        var out: [str] = []
+        for i, c in s.chars() {
+          if c == 'b' { break }
+          if c == 'é' { continue }
+          out.push("{i}:{c}")
+          s = "gone"
+        }
+        print(out)
+        var n = 0
+        for c in "".chars() { n += 1 }
+        for c in ("x" + "yz").chars() { n += int(c) }
+        print("{n} {s}")
+      }
+      """, "[\"0:a\", \"2:€\", \"3:😀\"]\n363 gone\n")
 }
 
 /// `[a, b, c][i]` of pure elements evaluates only element i (no list is built); an impure

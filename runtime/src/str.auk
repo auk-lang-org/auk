@@ -1021,6 +1021,22 @@ pub export fn auk_str_repeat(s: raw.Ptr<abi.Str>, n: i64, loc: raw.Ptr<u8>): raw
   r
 }
 
+/// The char at byte *pi of s (which is < its byte length), and *pi moved past it: `for c in
+/// s.chars()` walks the string with this instead of building the list of its chars.
+pub inline export fn auk_str_next_char(s: raw.Ptr<abi.Str>, pi: raw.Ptr<i64>): u32 uses raw {
+  let p = sdata(s)
+  let i = pi.load()
+  let b = p.at(i)
+  if b < 0x80 {
+    pi.store(i + 1)
+    return u32(b)
+  }
+  var len: i64 = 0
+  let c = utf8_decode(p, slen(s), i, raw.addr_of(&len))
+  pi.store(i + (if len > 0 { len } else { 1 }))
+  c
+}
+
 pub export fn auk_str_chars(s: raw.Ptr<abi.Str>): raw.Ptr<abi.Arr> uses raw, ffi {
   let n = auk_str_len(s)
   var out = auk_arr_new(rc.ops_char(), n)

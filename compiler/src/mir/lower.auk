@@ -4884,6 +4884,39 @@ fn str_switch(lw: var Lower, arms: [ast.Arm], s: mir.Ex, st: types.Ty): (mir.Ex,
   some((k, idx))
 }
 
+/// The runtime symbol a call resolves to, if it is an `extern fn`'s.
+fn extern_target(lw: var Lower, call: ast.Expr): str? = match lw.tp.instances[lw.inst].resolved.get(call.id) {
+  some(Extern(symbol, _)) => some(symbol)
+  _ => none
+}
+
+/// `for [i,] c in s.chars() { body }`: c decoded from s one at a time (`auk_str_next_char`),
+/// i counting chars.
+fn for_chars(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, recv: ast.Expr, body: ast.Block) {
+  let sv = lw.expr(recv)
+  if sv.is_never() { return }
+  let s = lw.loop_ref(recv, sv)
+  let n = lw.decl(types.Ty.Int, mir.rt("auk_str_byte_len", [s], ty_int()))
+  let pos = lw.bdecl(mir.int_(0))
+  let k = lw.decl(types.Ty.Int, mir.int_(0))
+  lw.f.b.open_loop([mir.Stmt.Set(k, mir.bin(mir.BOp.Add, k, mir.int_(1)))])
+  lw.cancel_point(e.span)
+  lw.open_if(mir.bin(mir.BOp.Ge, pos, n))
+  lw.emit(mir.Stmt.Break)
+  lw.close()
+  lw.push(ScopeKind.Block)
+  let depth = lw.f.scopes.len() - 1
+  match index {
+    some(ix) => lw.bind_top(ix, k, types.Ty.Int)
+    none => {}
+  }
+  let c = lw.decl(types.Ty.Char, mir.rt("auk_str_next_char", [s, pos.addr()], d(types.Ty.Char)))
+  lw.bind_top(pat, c, types.Ty.Char)
+  lw.loop_body(depth, body)
+  lw.pop()
+  lw.close()
+}
+
 fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Expr, body: ast.Block) {
   let kind = lw.t.fors.get(e.id) else return
   match kind {
@@ -4916,6 +4949,14 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
       if inclusive { lw.close() }
     }
     List => {
+      // `for c in s.chars()`: the string walked, no list of its chars built
+      match iter.kind {
+        MethodCall(recv, _, margs) => if margs.len() == 0 && !lw.has_coercions(iter.id) && lw.extern_target(iter) == some("auk_str_chars") {
+          lw.for_chars(e, index, pat, recv, body)
+          return
+        }
+        _ => {}
+      }
       let v = lw.expr(iter)
       let et = match v.ty {
         List(et) => et
