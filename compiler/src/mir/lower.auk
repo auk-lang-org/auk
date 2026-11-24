@@ -2690,7 +2690,18 @@ fn call_target(lw: var Lower, target: typed.Target, func: int?, args: [ArgV], re
   }
 }
 
-fn call_extern(lw: var Lower, symbol: str, wants_loc: bool, func: int?, args: [ArgV], ret: types.Ty, lc: mir.Ex): Val {
+/// Is `t` a tuple of ints (compared in order by its derived cmp, laid out in order)?
+fn int_words(t: types.Ty): bool = match t {
+  Tuple(ts) => ts.len() >= 2 && ts.all(x => x is types.Ty.Int)
+  _ => false
+}
+
+fn call_extern(lw: var Lower, sym0: str, wants_loc: bool, func: int?, args: [ArgV], ret: types.Ty, lc: mir.Ex): Val {
+  // `sort` of tuples of ints: a radix sort, no calls to their cmp
+  let symbol = match ret {
+    List(et) when sym0 == "auk_arr_sorted" && int_words(et) => "auk_arr_sorted_ints"
+    _ => sym0
+  }
   // `xs.push(x)` with an owned `x` (a fresh value): the list takes it, no retain
   // a channel copies its messages
   if symbol == "auk_chan_new" { lw.g.copies = true }
@@ -4593,6 +4604,7 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
       for z in inner { looped[z.id] = true }
     }
   }
+  var alones: [(int, mir.Ex, mir.Ex)] = []
   for k, (ft, boxed) in layout {
     if !boxed || keeps[k] { continue }
     let bl = bound[k] else continue
@@ -4608,6 +4620,7 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
     let bx = lw.fld(s, mir.Sel.V(vr.index, k))
     let alone = lw.bdecl(mir.bin(mir.BOp.Eq, mir.rt("auk_refcount", [bx], mir.MTy.I64), mir.i64(1)))
     lw.f.movable.push((slot.c, slot.c, "", some(alone)))
+    alones.push((k, slot.c, alone))
   }
   // evaluate the new fields (owned), keeping a field passed back in its own place
   var vals: [mir.Ex?] = []
@@ -4635,6 +4648,12 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
       none => {}
     }
   }
+  // a field moved out of a box that was ours alone holds a zero: no release before refilling it
+  var emptied: {int: mir.Ex} = {}
+  for (k, c, alone) in alones {
+    // (a move limit, for bisecting, may drop an entry without moving)
+    if lw.g.move_limit < 0 && !lw.f.movable.any(m => m.0 == c && m.3 != none) { emptied[k] = alone }
+  }
   // the conditional moves not taken lapse here (another arm binds the same places)
   lw.f.movable = lw.f.movable.filter(m => m.3 == none)
   // take the old value apart
@@ -4648,7 +4667,15 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
         lw.open_if(mir.bin(mir.BOp.Eq, mir.rt("auk_refcount", [bx], mir.MTy.I64), mir.i64(1)))
         let inside = lw.g.unbox(ft, bx)
         match lw.g.release(ft, inside) {
-          some(rr) => lw.emit(rr)
+          some(rr) => match emptied.get(k) {
+            some(alone) => {
+              lw.open_if(alone)
+              lw.else_()
+              lw.emit(rr)
+              lw.close()
+            }
+            none => lw.emit(rr)
+          }
           none => {}
         }
         lw.set(inside, nv)

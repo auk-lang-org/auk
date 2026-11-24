@@ -53,6 +53,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("user_hash_next_to_user_eq", user_hash_next_to_user_eq),
   t.test("nan_inside_lists_is_unordered", nan_inside_lists_is_unordered),
   t.test("old_inside_nested_ensures", old_inside_nested_ensures),
+  t.test("sorting_tuples_of_ints", sorting_tuples_of_ints),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1136,6 +1137,44 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// `sort` of tuples of ints takes the runtime's radix sort (`auk_arr_sorted_ints`): the same
+/// order as the derived cmp, signs and extremes included, short and long lists, every element kept.
+fn sorting_tuples_of_ints() uses env, fs, ffi, time {
+  expect_out("sort_int_tuples", r"""
+      fn sig(xs: [(int, int)]): int {
+        var h = 0
+        for (a, b) in xs { h = (h * 31 + a % 1000003 + b % 1000033) % 1000000007 }
+        h
+      }
+      fn main() {
+        var x = 5
+        var ts: [(int, int)] = []
+        var us: [(int, int, int)] = []
+        for i in 0..3000 {
+          x = (x * 48271) % 2147483647
+          ts.push((x % 13 - 6, x % 100000 - 50000))
+          us.push((x % 3, -(x % 5), i % 2))
+        }
+        ts.push((-9223372036854775807 - 1, 9223372036854775807))
+        ts.push((9223372036854775807, -9223372036854775807 - 1))
+        let st = ts.sort()
+        let su = us.sort()
+        var ok = st.len() == ts.len() && su.len() == us.len()
+        for i in 1..st.len() { if st[i - 1] > st[i] { ok = false } }
+        for i in 1..su.len() { if su[i - 1] > su[i] { ok = false } }
+        // the same elements: sorting a shuffled copy gives the same list
+        var back: [(int, int)] = []
+        var j = st.len() - 1
+        while j >= 0 {
+          back.push(st[j])
+          j -= 1
+        }
+        print("{ok} {sig(back.sort()) == sig(st)} {st[0]} {st[st.len() - 1]}")
+        print("{[(3, 1), (1, 2), (1, -5), (2, 0), (1, 2)].sort()} {su[0]} {su[su.len() - 1]}")
+      }
+      """, "true true (-9223372036854775808, 9223372036854775807) (9223372036854775807, -9223372036854775808)\n[(1, -5), (1, 2), (1, 2), (2, 0), (3, 1)] (0, -4, 0) (2, 0, 1)\n")
 }
 
 /// `old(e)` in an `ensures` is taken at entry wherever it is: inside an `if`, a block or a

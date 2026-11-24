@@ -666,6 +666,7 @@ AUK_API void auk_arr_reverse(AukArr **pa);
 AUK_API void auk_arr_sort_with(AukArr **pa, int (*cmp)(const void *a, const void *b, void *ctx), void *ctx);
 AUK_API void auk_arr_sort(AukArr **pa);
 AUK_API AukArr *auk_arr_sorted(const AukArr *a);
+AUK_API AukArr *auk_arr_sorted_ints(const AukArr *a);
 AUK_API AukOpt_int auk_arr_index_of(const AukArr *a, const void *e);
 AUK_API bool auk_arr_contains(const AukArr *a, const void *e);
 AUK_API bool auk_arr_eq(const AukArr *a, const AukArr *b);

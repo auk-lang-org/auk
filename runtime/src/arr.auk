@@ -780,6 +780,68 @@ fn merge_perm(
   }
 }
 
+/// Move one element of w words (an element's size is a multiple of 8 here).
+fn mvw(d: raw.Ptr<i64>, s: raw.Ptr<i64>, w: i64) uses raw {
+  if w == 2 {
+    d.at(0) = s.at(0)
+    d.at(1) = s.at(1)
+    return
+  }
+  var k: i64 = 0
+  while k < w {
+    d.at(k) = s.at(k)
+    k += 1
+  }
+}
+
+/// Other elements of a whole number of words: a stable merge sort of the elements themselves
+/// (in a scratch copy, so neighbours stay in cache), comparing by cmp. tmp holds n/2 + 1 elements.
+fn merge_words(
+  d: raw.Ptr<i64>,
+  tmp: raw.Ptr<i64>,
+  n: i64,
+  w: i64,
+  cmp: raw.Fn<(raw.Ptr<()>, raw.Ptr<()>) => i32>,
+) uses raw {
+  if n <= 8 {
+    var i: i64 = 1
+    while i < n {
+      mvw(tmp, d.offset(i * w), w)
+      var j = i
+      while j > 0 && cmp(raw.cast(d.offset((j - 1) * w)), raw.cast(tmp)) > 0 {
+        mvw(d.offset(j * w), d.offset((j - 1) * w), w)
+        j -= 1
+      }
+      mvw(d.offset(j * w), tmp, w)
+      i += 1
+    }
+    return
+  }
+  let m = n / 2
+  merge_words(d, tmp, m, w, cmp)
+  merge_words(d.offset(m * w), tmp, n - m, w, cmp)
+  if cmp(raw.cast(d.offset((m - 1) * w)), raw.cast(d.offset(m * w))) <= 0 {
+    return
+  }
+  raw.copy(tmp, d, usize(m * w) * 8)
+  var i: i64 = 0
+  var j = m
+  var k: i64 = 0
+  while i < m && j < n {
+    if cmp(raw.cast(d.offset(j * w)), raw.cast(tmp.offset(i * w))) < 0 {
+      mvw(d.offset(k * w), d.offset(j * w), w)
+      j += 1
+    } else {
+      mvw(d.offset(k * w), tmp.offset(i * w), w)
+      i += 1
+    }
+    k += 1
+  }
+  if i < m {
+    raw.copy(d.offset(k * w), tmp.offset(i * w), usize((m - i) * w) * 8)
+  }
+}
+
 /// Sort *pa in place (made unique first), stable, by the elements' cmp (their element ops: the
 /// same comparison as Auk's `<`, derived or user-written). Other than ints and floats, elements
 /// are sorted through a permutation of their indexes, moved only once it is done, so a user cmp
@@ -808,6 +870,23 @@ export fn auk_arr_sort(pa: raw.Ptr<raw.Ptr<abi.Arr>>) uses raw, ffi {
     return
   }
   let size = ops.size
+  if size % 8 == 0 {
+    // sort a copy of the bits (no retains: the copy owns nothing), then put it back
+    let w = i64(size / 8)
+    let buf: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(n) * size))
+    let wtmp: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(n / 2 + 1) * size))
+    raw.copy(buf, a.data, usize(n) * size)
+    var mark: i64 = 0 // this frame, for the holds
+    // a user cmp may panic: then a `catch` frees these (recover.auk) and the list is as it was
+    auk__hold(raw.cast(buf), true, raw.cast(raw.addr_of(&mark)))
+    auk__hold(raw.cast(wtmp), true, raw.cast(raw.addr_of(&mark)))
+    merge_words(buf, wtmp, n, w, cmp)
+    auk__unhold(2)
+    raw.copy(a.data, buf, usize(n) * size)
+    raw.free(wtmp)
+    raw.free(buf)
+    return
+  }
   let perm: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(n) * 8))
   let ptmp: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(n / 2 + 1) * 8))
   var i: i64 = 0
@@ -830,6 +909,122 @@ export fn auk_arr_sort(pa: raw.Ptr<raw.Ptr<abi.Arr>>) uses raw, ffi {
   raw.free(sorted)
   raw.free(ptmp)
   raw.free(perm)
+}
+
+/// Is element a (w words, signed ints compared in order) before element b?
+fn words_lt(a: raw.Ptr<i64>, b: raw.Ptr<i64>, w: i64): bool uses raw {
+  var k: i64 = 0
+  while k < w {
+    if a.at(k) != b.at(k) {
+      return a.at(k) < b.at(k)
+    }
+    k += 1
+  }
+  false
+}
+
+/// Elements of w ints compared in order (the derived cmp of a tuple of ints):
+/// stable, by an LSD radix sort of whole elements on each word from the last, in digits of up
+/// to 11 bits over the bits that vary (as `sort_ints`). Short arrays by insertion.
+fn sort_int_words(d: raw.Ptr<i64>, n: i64, w: i64) uses raw, ffi {
+  if n <= 32 {
+    let x: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(w) * 8))
+    var i: i64 = 1
+    while i < n {
+      mvw(x, d.offset(i * w), w)
+      var j = i
+      while j > 0 && words_lt(x, d.offset((j - 1) * w), w) {
+        mvw(d.offset(j * w), d.offset((j - 1) * w), w)
+        j -= 1
+      }
+      mvw(d.offset(j * w), x, w)
+      i += 1
+    }
+    raw.free(x)
+    return
+  }
+  let flip: u64 = 1 << 63
+  let buf: raw.Ptr<i64> = raw.cast(auk__xmalloc(usize(n * w) * 8))
+  var src = d
+  var dst = buf
+  var word = w - 1
+  while word >= 0 {
+    let ks: raw.Ptr<u64> = raw.cast(src)
+    var all_and: u64 = ~u64(0)
+    var all_or: u64 = 0
+    var i: i64 = 0
+    while i < n {
+      let k = ks.at(i * w + word) ^ flip
+      all_and &= k
+      all_or |= k
+      i += 1
+    }
+    let diff = all_and ^ all_or
+    if diff != 0 {
+      let lo = i64(raw.ctz(diff))
+      let hi = i64(63) - i64(raw.clz(diff))
+      let span = hi - lo + 1
+      let passes = (span + 10) / 11
+      let width = (span + passes - 1) / passes
+      let buckets = i64(1) << width
+      let mask = u64(buckets) - 1
+      let counts: raw.Ptr<i64> = raw.cast(auk__xcalloc(usize(passes * buckets), 8))
+      i = 0
+      while i < n {
+        let k = (ks.at(i * w + word) ^ flip) >> u64(lo)
+        var p: i64 = 0
+        while p < passes {
+          let ix = p * buckets + i64((k >> u64(p * width)) & mask)
+          counts.at(ix) = counts.at(ix) + 1
+          p += 1
+        }
+        i += 1
+      }
+      var p: i64 = 0
+      while p < passes {
+        let c = counts.offset(p * buckets)
+        let sh = u64(lo + p * width)
+        var sum: i64 = 0
+        var v: i64 = 0
+        while v < buckets {
+          let t = c.at(v)
+          c.at(v) = sum
+          sum += t
+          v += 1
+        }
+        let sk: raw.Ptr<u64> = raw.cast(src)
+        i = 0
+        while i < n {
+          let b = i64(((sk.at(i * w + word) ^ flip) >> sh) & mask)
+          let at = c.at(b)
+          c.at(b) = at + 1
+          mvw(dst.offset(at * w), src.offset(i * w), w)
+          i += 1
+        }
+        let t = src
+        src = dst
+        dst = t
+        p += 1
+      }
+      raw.free(counts)
+    }
+    word -= 1
+  }
+  if src.int() != d.int() {
+    raw.copy(d, src, usize(n * w) * 8)
+  }
+  raw.free(buf)
+}
+
+/// `sort` of a list of tuples of ints (the compiler picks it): no calls to the elements' cmp,
+/// nothing that can panic.
+export fn auk_arr_sorted_ints(a: raw.Ptr<abi.Arr>): raw.Ptr<abi.Arr> uses raw, ffi {
+  var c = auk_arr_copy(a)
+  let _ = auk_arr_make_unique(raw.addr_of(&c))
+  if c.len >= 2 {
+    sort_int_words(raw.cast(c.data), c.len, i64(c.ops.size / 8))
+  }
+  c
 }
 
 export fn auk_arr_sorted(a: raw.Ptr<abi.Arr>): raw.Ptr<abi.Arr> uses raw, ffi {

@@ -661,8 +661,8 @@ fn body(g: var Gen, fi: int): ()! uses ffi {
     }
     for v, z in zeroed {
       if z && !inplace[v] {
-        let size = mir.layout.align_up(max(lay(&g, f.vars[v]).size, 1), 8)
-        let _ = llvm.builder.build_store(g.b, llvm.values.const_null(bytes_ty(g, size)), g.vars[v])
+        // a memset, not a store of a [N x i8] zero: SROA would split every copy of v into bytes
+        zero_mem(&g, g.vars[v], f.vars[v])
       }
     }
   }
