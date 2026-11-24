@@ -1096,7 +1096,32 @@ pub fn release(g: var Gen, t: types.Ty, v: mir.Ex): mir.Stmt? {
   if mir.types.is_opaque(g.info, t) { return ptr(v) }
   if g.is_value(t) { return mir.Stmt.Do(mir.rt("auk_value_release", [v], mir.MTy.Void)) }
   let f = g.rc_fns(t).1
-  mir.Stmt.Do(g.call(f, [v]))
+  let call = mir.Stmt.Do(g.call(f, [v]))
+  // an enum in a variable: skip the helper for the variants that hold no references (a `Leaf`,
+  // or the zero a move leaves), so LLVM drops the call where it knows the tag
+  if v.is_var() {
+    match t {
+      Named(dd, _) when !types.is_struct(g.tp.defs, dd) => {
+        var c: mir.Ex? = none
+        for vi, fs in mir.types.enum_layout(g.info, t) {
+          var refs = false
+          for (ft, boxed) in fs { refs = refs || boxed || g.needs_rc(ft) }
+          if refs { continue }
+          let ne = mir.bin(mir.BOp.Ne, g.fld(v, mir.Sel.Tag), mir.int_as(vi, mir.MTy.I32))
+          c = some(match c {
+            some(a) => mir.bin(mir.BOp.BitAnd, a, ne)
+            none => ne
+          })
+        }
+        match c {
+          some(cond) => return mir.Stmt.If(cond, [call], [])
+          none => {}
+        }
+      }
+      _ => {}
+    }
+  }
+  call
 }
 
 /// Rust's `both` in `rc_fns`: retain/release member `s` (of type `ty`) in the two bodies.

@@ -54,6 +54,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("nan_inside_lists_is_unordered", nan_inside_lists_is_unordered),
   t.test("old_inside_nested_ensures", old_inside_nested_ensures),
   t.test("sorting_tuples_of_ints", sorting_tuples_of_ints),
+  t.test("appending_to_owned_lists", appending_to_owned_lists),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1137,6 +1138,29 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// `l + r` grows `l` in place when it is ours (a temporary, or a local at its last use), and
+/// `l + [x]` pushes `x`: a list shared with another variable is copied first, never changed.
+fn appending_to_owned_lists() uses env, fs, ffi, time {
+  expect_out("append_owned", r"""
+      fn walk(n: int): [int] = if n == 0 { [] } else { walk(n - 1) + [n] + walk(n - 1) }
+      fn grow(xs: [int]): [int] = xs + [xs.len()]
+      fn main() {
+        let a = [1, 2]
+        let b = a
+        let c = b + [3]
+        let d = a + c
+        var e = d
+        e = e + [9, 10]
+        let f = grow(grow(a))
+        print("{a} {b} {c} {d} {e} {f}")
+        print("{walk(3)} {walk(10).len()}")
+        let s = ["x"]
+        let t = s + ["y"] + s
+        print("{s} {t}")
+      }
+      """, "[1, 2] [1, 2] [1, 2, 3] [1, 2, 1, 2, 3] [1, 2, 1, 2, 3, 9, 10] [1, 2, 2, 3]\n[1, 2, 1, 3, 1, 2, 1] 1023\n[\"x\"] [\"x\", \"y\", \"x\"]\n")
 }
 
 /// `sort` of tuples of ints takes the runtime's radix sort (`auk_arr_sorted_ints`): the same

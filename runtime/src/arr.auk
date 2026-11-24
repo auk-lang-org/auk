@@ -468,6 +468,10 @@ export fn auk_arr_repeat(a: raw.Ptr<abi.Arr>, n: i64, loc: raw.Ptr<u8>): raw.Ptr
 
 export fn auk_arr_copy(a: raw.Ptr<abi.Arr>): raw.Ptr<abi.Arr> uses raw, ffi = copy_with_cap(a, a.len)
 
+/// A copy of a with room for `extra` more elements (`l + [x, ...]` of a list that isn't ours).
+export fn auk_arr_copy_room(a: raw.Ptr<abi.Arr>, extra: i64): raw.Ptr<abi.Arr> uses raw, ffi =
+  copy_with_cap(a, a.len + extra)
+
 export fn auk_arr_concat(a: raw.Ptr<abi.Arr>, b: raw.Ptr<abi.Arr>): raw.Ptr<abi.Arr> uses raw, ffi {
   var c = copy_with_cap(a, a.len + auk_arr_len(b))
   auk_arr_extend(raw.addr_of(&c), b)

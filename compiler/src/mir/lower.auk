@@ -2282,16 +2282,7 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
     // the array is built after its elements are evaluated (like a C array literal); an owned
     // element (or a local at its last use) moves in
     let a = lw.tmp(ty, new)
-    for v in parts {
-      match lw.movable_var(v) {
-        some(c) => lw.do_(mir.rt("auk_arr_push_own", [a.c.addr(), c.addr().cast(mir.void_ptr())], mir.MTy.Void))
-        none => {
-          let c = lw.val_as(v, et)
-          let el = if c.is_place() { c } else { lw.decl(et, c) }
-          lw.do_(mir.rt("auk_arr_push", [a.c.addr(), el.addr()], mir.MTy.Void))
-        }
-      }
-    }
+    lw.push_parts(a.c, parts, et)
     a
   }
   Map(es) => {
@@ -3155,6 +3146,39 @@ fn return_err(lw: var Lower, err: mir.Ex) {
 
 // ---- operators ----
 
+/// Push the evaluated elements `parts` onto the list in variable `a` (owned ones move in).
+fn push_parts(lw: var Lower, a: mir.Ex, parts: [Val], et: types.Ty) {
+  for v in parts {
+    match lw.movable_var(v) {
+      some(c) => lw.do_(mir.rt("auk_arr_push_own", [a.addr(), c.addr().cast(mir.void_ptr())], mir.MTy.Void))
+      none => {
+        let c = lw.val_as(v, et)
+        let el = if c.is_place() { c } else { lw.decl(et, c) }
+        lw.do_(mir.rt("auk_arr_push", [a.addr(), el.addr()], mir.MTy.Void))
+      }
+    }
+  }
+}
+
+/// `l + [x, ...]`: the elements pushed onto `l` itself when it is ours (an owned temporary or a
+/// local at its last use), else onto a copy; no list built for the literal.
+fn append_lit(lw: var Lower, lv: Val, et: types.Ty, xs: [ast.Expr]): Val {
+  let ty = lv.ty
+  var parts: [Val] = []
+  for i, x in xs {
+    let v = lw.settle(lw.expr(x), xs.skip(i + 1))
+    if v.is_never() { return val_never() }
+    parts.push(v)
+  }
+  let base = match lw.movable_var(lv) {
+    some(c) => c
+    none => mir.rt("auk_arr_copy_room", [lv.c, mir.int_(xs.len())], d(ty))
+  }
+  let a = lw.tmp(ty, base)
+  lw.push_parts(a.c, parts, et)
+  a
+}
+
 fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): Val {
   match op {
     And | Or => {
@@ -3180,6 +3204,12 @@ fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): 
   }
   if lw.t.calls.contains(e.id) { return lw.call(e, none, false) }
   let lv = lw.settle(lw.expr_borrow_if(l, lw.pure_read(r)), [r])
+  if op == ast.BinOp.Add && !lv.is_never() {
+    match (lv.ty, r.kind) {
+      (List(et), List(xs)) => if xs.len() > 0 { return lw.append_lit(lv, et, xs) }
+      _ => {}
+    }
+  }
   let rv = lw.expr_borrow(r)
   if lv.is_never() || rv.is_never() { return val_never() }
   let lc = lw.loc(e.span)
@@ -3213,8 +3243,18 @@ fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): 
     }
     List(_) => {
       let t = lv.ty
-      let c = mir.rt("auk_arr_concat", [a, b], d(t))
-      lw.tmp(t, c)
+      // a list that is ours grows in place (when it is unique; `auk_arr_extend` copies otherwise)
+      match lw.movable_var(lv) {
+        some(c) => {
+          let x = lw.tmp(t, c)
+          lw.do_(mir.rt("auk_arr_extend", [x.c.addr(), b], mir.MTy.Void))
+          x
+        }
+        none => {
+          let c = mir.rt("auk_arr_concat", [a, b], d(t))
+          lw.tmp(t, c)
+        }
+      }
     }
     _ => val_never()
   }
