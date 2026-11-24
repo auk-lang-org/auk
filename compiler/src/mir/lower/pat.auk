@@ -310,8 +310,9 @@ pub fn bind_pat(lw: var mir.lower.Lower, p: ast.Pat, v: mir.Ex, ty0: types.Ty) {
       }
       for (k, q) in es {
         let key = key_lit(&lw, k, kt)
-        let val = mir.rt("auk_map_find", [m, key], mir.void_ptr()).cast(mir.ptr(d(vt))).deref(d(vt))
-        bind_sub(&lw, q, val)
+        // found once: a borrowed binding is a place in the map, read at each use
+        let at = lw.bdecl(mir.rt("auk_map_find", [m, key], mir.void_ptr()).cast(mir.ptr(d(vt))))
+        bind_sub(&lw, q, at.deref(d(vt)))
       }
     }
     StrPrefix(prefix, rest) => if rest.kind is ast.PatKind.Bind(_) {
@@ -336,8 +337,8 @@ pub fn bind_pat(lw: var mir.lower.Lower, p: ast.Pat, v: mir.Ex, ty0: types.Ty) {
       match payload_ty(&lw, p, ty) {
         some(pt) => {
           let id = lw.g.type_id(pt)
-          let val = mir.rt("auk_err_payload", [err, mir.int_as(id, mir.MTy.U32)], mir.void_ptr()).cast(mir.ptr(d(pt))).deref(d(pt))
-          bind_sub(&lw, q, val)
+          let at = lw.bdecl(mir.rt("auk_err_payload", [err, mir.int_as(id, mir.MTy.U32)], mir.void_ptr()).cast(mir.ptr(d(pt))))
+          bind_sub(&lw, q, at.deref(d(pt)))
         }
         none => bind_sub(&lw, q, err)
       }

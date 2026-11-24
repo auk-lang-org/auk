@@ -1556,10 +1556,22 @@ fn body_has_tail_call(lw: var Lower, c: ast.FnClause): bool = match c.body {
 fn any_return_tail(lw: var Lower, e: ast.Expr): bool {
   var xs: [ast.Expr] = []
   visit.visit_expr(e, &xs)
+  // a closure's `return` leaves the closure, not this function
+  var inner: {int: bool} = {}
+  for x in xs {
+    match x.kind {
+      Closure(_, body) => {
+        var ys: [ast.Expr] = []
+        visit.visit_expr(body, &ys)
+        for y in ys { inner[y.id] = true }
+      }
+      _ => {}
+    }
+  }
   var found = false
   for x in xs {
     match x.kind {
-      Return(some(v)) => if lw.tail_scan(v) { found = true }
+      Return(some(v)) => if !inner.contains(x.id) && lw.tail_scan(v) { found = true }
       _ => {}
     }
   }
@@ -2680,6 +2692,8 @@ fn call_target(lw: var Lower, target: typed.Target, func: int?, args: [ArgV], re
 
 fn call_extern(lw: var Lower, symbol: str, wants_loc: bool, func: int?, args: [ArgV], ret: types.Ty, lc: mir.Ex): Val {
   // `xs.push(x)` with an owned `x` (a fresh value): the list takes it, no retain
+  // a channel copies its messages
+  if symbol == "auk_chan_new" { lw.g.copies = true }
   if symbol == "auk_arr_push" && args.len() == 2 {
     match (args[0], args[1]) {
       (Addr(pa, _), Val(v)) => if v.owned && v.c.is_var() && lw.g.needs_rc(v.ty) {
@@ -2883,6 +2897,7 @@ fn show_of(lw: var Lower, node: int, v: Val): mir.Ex {
 }
 
 fn spawn(lw: var Lower, i: int, args: [ArgV], ret: types.Ty): Val {
+  lw.g.copies = true
   let ps = lw.g.inst_params(i)
   let rt = lw.g.inst_ret(i)
   let (thunk, argty) = lw.thunk(i)
@@ -4395,13 +4410,22 @@ fn own_drop(lw: var Lower, v: Val) {
 }
 
 /// Is `e` a name whose value stays put, unchanged, while it is in scope: an immutable local
-/// (or parameter) that isn't a `var` parameter, in a function whose self tail calls don't
-/// reassign its parameters? Its parts, boxes included, then live at least as long as anything
-/// bound from them in a `match` arm, and nothing writes them (boxes are copy-on-write).
+/// (or parameter) that isn't a `var` parameter, and in a function with self tail calls not a
+/// parameter (a tail call reassigns those)? Its parts, boxes included, then live at least as
+/// long as anything bound from them in a `match` arm, and nothing writes them (boxes are
+/// copy-on-write). A tail call reads its arguments (taking its own references) before it
+/// releases the locals, so a `let` local stays stable up to it.
 fn stable_root(lw: var Lower, e: ast.Expr): bool {
-  if lw.f.tail != none || !(e.kind is ast.ExprKind.Name(_)) { return false }
+  if !(e.kind is ast.ExprKind.Name(_)) { return false }
   match lw.t.names.get(e.id) {
-    some(Local(l)) => !lw.t.locals[l].mutable && !lw.f.var_params.contains(l) && lw.f.locals.contains(l)
+    some(Local(l)) => {
+      if lw.t.locals[l].mutable || lw.f.var_params.contains(l) { return false }
+      let slot = lw.f.locals.get(l) else return false
+      match lw.f.tail {
+        some(tc) => !tc.params.any(p => p.0 == slot.c)
+        none => true
+      }
+    }
     _ => false
   }
 }
@@ -5519,14 +5543,20 @@ fn closure(lw: var Lower, e: ast.Expr, params: [ast.Param], body: ast.Expr): Val
     let nv = bc.decl(
       mir.rt("auk_obj_alloc", [mir.size_of(mir.MTy.Agg(a)), mir.fn_addr(drop), mir.fn_addr(copy)], mir.ptr(mir.MTy.Agg(a))),
     )
-    for i, (_, _, ty) in caps {
-      let f = lw.g.fld(ev1, mir.Sel.F(i + 1))
-      let c = lw.g.copy_ex(ty, f)
-      let place = lw.g.fld(nv.deref(mir.MTy.Agg(a)), mir.Sel.F(i + 1))
-      bc.set(place, c)
+    if lw.g.lazy_copies {
+      // made only if the program copies (`finish_copies`); its body's copies are made then
+      lw.g.env_copies[copy] = (bc, ev1, nv, a, caps.map(c => c.2))
+      lw.g.pending_copies.push((copy, 2, types.unit()))
+    } else {
+      for i, (_, _, ty) in caps {
+        let f = lw.g.fld(ev1, mir.Sel.F(i + 1))
+        let c = lw.g.copy_ex(ty, f)
+        let place = lw.g.fld(nv.deref(mir.MTy.Agg(a)), mir.Sel.F(i + 1))
+        bc.set(place, c)
+      }
+      bc.emit(mir.Stmt.Ret(nv.cast(mir.obj_ptr())))
+      lw.g.define(copy, bc)
     }
-    bc.emit(mir.Stmt.Ret(nv.cast(mir.obj_ptr())))
-    lw.g.define(copy, bc)
     env = some((a, drop, copy))
   }
   // the lifted function

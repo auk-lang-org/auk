@@ -53,8 +53,12 @@ pub fn generate(
   trace: mir.progen.Trace,
   imprints: {int: mir.progen.CVal},
   emb: {str: [int]},
+  lazy_copies: bool,
 ): Generated! uses ffi {
   var g = new_gen(tp, mode, emb)
+  // copy helpers only if the program copies (not for code that may be swapped in later:
+  // `auk run --live`)
+  g.lazy_copies = lazy_copies
   g.imprints = imprints
   g.moves = !posix.env_set("AUK_NO_MOVES")
   g.unwind = !posix.env_set("AUK_NO_UNWIND")
@@ -143,6 +147,10 @@ pub fn generate(
     )
   }
   let (init, cleanup) = g.init_and_cleanup()
+  while g.pending_copies.len() > 0 {
+    g.finish_copies()
+    drain(&g)
+  }
   b.do_(g.call(init, []))
   b.do_(mir.rt("auk_set_cleanup", [mir.fn_addr(cleanup)], mir.MTy.Void))
   for s in tail { b.emit(s) }

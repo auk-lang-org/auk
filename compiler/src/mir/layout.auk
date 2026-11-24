@@ -192,6 +192,14 @@ fn get(l: var Layouts, t: mir.MTy): LayInfo {
           lay = Lay { size: align_up(max(size, 1), align), align }
           offs = ms.map(_ => 0)
         }
+        // an Auk struct (never C's: those are `raw struct`s, and Auk structs don't cross the C
+        // ABI) puts its fields in memory by alignment, largest first, so no padding is needed
+        // between them; its fields keep their indexes
+        D(Named(d, _)) when types.is_struct(l.info.defs, d) && !types.is_raw_def(l.info.defs, d) => {
+          let (lay2, offs2) = struct_packed(&l, ms)
+          lay = lay2
+          offs = offs2
+        }
         _ => {}
       }
       LayInfo { lay, offs, voffs: [] }
@@ -209,6 +217,26 @@ fn struct_of(l: var Layouts, ms: [mir.MTy]): (Lay, [int]) {
     let x = get(&l, m).lay
     off = align_up(off, x.align)
     offs.push(off)
+    off += x.size
+    align = max(align, x.align)
+  }
+  let size = max(off, if ms.len() == 0 { 1 } else { 0 })
+  (Lay { size: align_up(size, align), align }, offs)
+}
+
+/// `struct_of` with the members laid out by alignment, largest first (in declaration order
+/// among equals); the offsets are by declaration index.
+fn struct_packed(l: var Layouts, ms: [mir.MTy]): (Lay, [int]) {
+  var order: [(int, int)] = []
+  for i, m in ms { order.push((-get(&l, m).lay.align, i)) }
+  order = order.sort()
+  var off = 0
+  var align = 1
+  var offs = ms.map(_ => 0)
+  for (_, i) in order {
+    let x = get(&l, ms[i]).lay
+    off = align_up(off, x.align)
+    offs[i] = off
     off += x.size
     align = max(align, x.align)
   }

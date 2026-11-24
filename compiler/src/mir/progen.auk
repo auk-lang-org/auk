@@ -176,6 +176,16 @@ pub struct Gen {
   own_modes: {int: [bool]},
   /// Instances whose modes are being inferred (a call back into one counts as borrowed).
   own_busy: {int: bool},
+  /// Copy helpers (a task's arguments and result, a channel's messages: deep copies into
+  /// another heap) are made only if the program copies (`copies`): with `lazy_copies`, their
+  /// bodies wait in `pending_copies` for `finish_copies`. (Kind 0: a box's, 1: element ops',
+  /// 2: a closure env's, built by its closure (`env_copies`).)
+  lazy_copies: bool,
+  copies: bool,
+  pending_copies: [(int, int, types.Ty)],
+  /// A closure env's copy started (its allocation): the body, the env read and the new one,
+  /// the env's aggregate and the captures' types.
+  env_copies: {int: (mir.Body, mir.Ex, mir.Ex, int, [types.Ty])},
 }
 
 /// Move the state out of `g` (leaving an empty one that shares only the read-only parts), so
@@ -259,6 +269,10 @@ pub fn new(tp: typed.TypedProgram, mode: Mode): Gen {
     move_sites: [],
     own_modes: {},
     own_busy: {},
+    lazy_copies: false,
+    copies: false,
+    pending_copies: [],
+    env_copies: {},
   }
 }
 
@@ -854,6 +868,16 @@ pub fn box_ty(g: var Gen, t: types.Ty): int {
   }
   g.define(drop, b)
   // the copy: a new box holding a deep copy of the value
+  if g.lazy_copies {
+    g.pending_copies.push((copy, 0, t))
+  } else {
+    g.box_copy_body(copy, t)
+  }
+  a
+}
+
+fn box_copy_body(g: var Gen, copy: int, t: types.Ty) {
+  let a = g.box_ty(t)
   let (b1, ps1) = g.body_for(copy)
   var bc = b1
   let v1 = ps1[0].cast(mir.ptr(mir.MTy.Agg(a))).deref(mir.MTy.Agg(a)).field(mir.Sel.F(1), d(t))
@@ -861,10 +885,52 @@ pub fn box_ty(g: var Gen, t: types.Ty): int {
   let nb = g.box_new(t, c)
   bc.emit(mir.Stmt.Ret(nb))
   g.define(copy, bc)
-  a
 }
 
-/// An expression boxing an owned value `v` of type `t` (an owned `AukObj *`).
+fn ops_copy_body(g: var Gen, n: int, t: types.Ty) {
+  let (b0, ps) = g.body_for(n)
+  var b = b0
+  let c = g.copy_ex(t, elem_of(ps[0], t))
+  b.set(elem_of(ps[1], t), c)
+  g.define(n, b)
+}
+
+/// The bodies of the copy helpers `lazy_copies` left for the end: the real ones if the program
+/// copies (it starts a task or makes a channel), else a panic (never called).
+pub fn finish_copies(g: var Gen) {
+  while g.pending_copies.len() > 0 {
+    let (f, kind, t) = g.pending_copies.pop()!
+    if g.copies {
+      match kind {
+        0 => g.box_copy_body(f, t)
+        1 => g.ops_copy_body(f, t)
+        _ => match g.env_copies.get(f) {
+          some((b0, ev, nv, a, tys)) => {
+            var b = b0
+            for i, ty in tys {
+              let c = g.copy_ex(ty, g.fld(ev, mir.Sel.F(i + 1)))
+              b.set(g.fld(nv.deref(mir.MTy.Agg(a)), mir.Sel.F(i + 1)), c)
+            }
+            b.emit(mir.Stmt.Ret(nv.cast(mir.obj_ptr())))
+            g.define(f, b)
+          }
+          none => {}
+        }
+      }
+    } else {
+      let (b0, _) = g.body_for(f)
+      var b = b0
+      b.do_(mir.rt("auk__panic_rt", [mir.cstr("a deep copy in a program without tasks or channels")], mir.MTy.Void))
+      b.emit(mir.Stmt.Unreachable)
+      g.define(f, b)
+    }
+  }
+}
+
+/// An expression boxing an owned value `v` of type `t` (an owned `AukObj *`). A variant
+/// without fields (`Leaf`) shares one immortal box per variant, made on first use outside any
+/// task's heap (a swept heap would free it): it holds no references, and a write through a
+/// box copies a shared one first (`box_unique`).
 pub fn box_new(g: var Gen, t: types.Ty, v: mir.Ex): mir.Ex {
   let f = g.helper("boxnew", t, [d(t)], mir.obj_ptr(), (g, f) => {
     let bt = g.box_ty(t)
@@ -872,6 +938,27 @@ pub fn box_new(g: var Gen, t: types.Ty, v: mir.Ex): mir.Ex {
     let copy = g.memo[("boxcopy", t)]
     let (b0, ps) = g.body_for(f)
     var b = b0
+    let alloc = mir.rt(
+      "auk_obj_alloc",
+      [mir.size_of(mir.MTy.Agg(bt)), mir.fn_addr(drop), mir.fn_addr(copy)],
+      mir.ptr(mir.MTy.Agg(bt)),
+    )
+    for vi in g.fieldless_variants(t) {
+      let k = g.fresh()
+      let gl = g.global("dk_leaf{k}", mir.obj_ptr(), none, false)
+      let shared = g.global_ex(gl)
+      b.open_if(g.variant_tag(t, vi, ps[0]))
+      b.open_if(mir.bin(mir.BOp.Eq, shared.cast(mir.void_ptr()), mir.null()))
+      let old = b.decl(mir.rt("auk_heap_switch", [mir.null()], mir.void_ptr()))
+      let y = b.decl(alloc)
+      b.set(y.deref(mir.MTy.Agg(bt)).field(mir.Sel.F(1), d(t)), ps[0])
+      b.do_(mir.rt("auk_heap_switch", [old], mir.void_ptr()))
+      b.do_(mir.rt("auk_make_immortal", [y.cast(mir.void_ptr())], mir.MTy.Void))
+      b.set(shared, y.cast(mir.obj_ptr()))
+      b.close()
+      b.emit(mir.Stmt.Ret(shared))
+      b.close()
+    }
     let x = b.decl(
       mir.rt(
         "auk_obj_alloc",
@@ -884,6 +971,23 @@ pub fn box_new(g: var Gen, t: types.Ty, v: mir.Ex): mir.Ex {
     b
   })
   g.call(f, [v])
+}
+
+/// The variants of enum `t` without fields (none for other types).
+fn fieldless_variants(g: var Gen, t: types.Ty): [int] {
+  match t {
+    Named(dd, _) => match g.tp.defs.types[dd].kind {
+      Enum(_) => {}
+      _ => return []
+    }
+    _ => return []
+  }
+  if g.is_value(t) || g.is_err_ty(t) { return [] }
+  var out: [int] = []
+  for vi, fs in mir.types.enum_layout(g.info, t) {
+    if fs.len() == 0 { out.push(vi) }
+  }
+  out
 }
 
 /// `void f(AukObj **p)`: make the box `*p` (holding a `t`) uniquely owned before a write
@@ -1364,11 +1468,11 @@ pub fn ops(g: var Gen, t: types.Ty): mir.Ex {
   var copy = mir.zero(mir.MTy.Code)
   if g.needs_rc(t) {
     let n = g.declare("{name}_copy", [cv, cv], mir.MTy.Void, mir.Abi.C)
-    let (b0, ps) = g.body_for(n)
-    var b = b0
-    let c = g.copy_ex(t, elem_of(ps[0], t))
-    b.set(elem_of(ps[1], t), c)
-    g.define(n, b)
+    if g.lazy_copies {
+      g.pending_copies.push((n, 1, t))
+    } else {
+      g.ops_copy_body(n, t)
+    }
     copy = mir.fn_addr(n)
   }
   let init = mir.agg(
@@ -1813,10 +1917,12 @@ fn derive_eq(g: var Gen, t: types.Ty, f: int): mir.Body {
     Named(dd, args) when types.is_struct(g.tp.defs, dd) => {
       let s = types.subst_of(g.tp.defs, dd, args)
       for i, fd in types.fields(g.tp.defs, dd) {
+        let ft = types.subst(fd.ty, s)
+        let (ra, boxed) = g.field_raw(t, i, x)
+        let rb = g.field_raw(t, i, y).0
         let fa = g.field_get(t, i, x)
         let fb = g.field_get(t, i, y)
-        let e = g.eq_expr(types.subst(fd.ty, s), fa, fb)
-        fail_unless(&b, e)
+        g.eq_field(&b, ft, boxed, ra, rb, fa, fb)
       }
       b.emit(mir.Stmt.Ret(mir.bool_(true)))
     }
@@ -1826,11 +1932,12 @@ fn derive_eq(g: var Gen, t: types.Ty, f: int): mir.Body {
       for vi, fs in layout {
         if fs.len() == 0 { continue }
         b.open_if(g.variant_tag(t, vi, x))
-        for fi, (ft, _) in fs {
+        for fi, (ft, boxed) in fs {
+          let ra = g.fld(x, mir.Sel.V(vi, fi))
+          let rb = g.fld(y, mir.Sel.V(vi, fi))
           let fa = g.variant_field(t, vi, fi, x)
           let fb = g.variant_field(t, vi, fi, y)
-          let e = g.eq_expr(ft, fa, fb)
-          fail_unless(&b, e)
+          g.eq_field(&b, ft, boxed, ra, rb, fa, fb)
         }
         b.close()
       }
@@ -1839,6 +1946,61 @@ fn derive_eq(g: var Gen, t: types.Ty, f: int): mir.Body {
     _ => b.emit(mir.Stmt.Ret(mir.bool_(false)))
   }
   b
+}
+
+/// One field of a derived `eq`: fail unless `fa == fb`. A boxed field whose two boxes are the
+/// same box is equal without looking (copy-on-write shares boxes, so equal trees often share
+/// them), when `eq` on its type is reflexive (`always_reflexive`).
+fn eq_field(g: var Gen, b: var mir.Body, ft: types.Ty, boxed: bool, ra: mir.Ex, rb: mir.Ex, fa: mir.Ex, fb: mir.Ex) {
+  var seen: {types.Ty: bool} = {}
+  if boxed && g.always_reflexive(ft, &seen) {
+    b.open_if(mir.bin(mir.BOp.Ne, ra, rb))
+    fail_unless(&b, g.eq_expr(ft, fa, fb))
+    b.close()
+  } else {
+    fail_unless(&b, g.eq_expr(ft, fa, fb))
+  }
+}
+
+/// Is `x == x` true for every `x: t`: no float inside (NaN), and no user `eq` inside?
+fn always_reflexive(g: var Gen, t: types.Ty, seen: var {types.Ty: bool}): bool {
+  if seen.contains(t) { return true }
+  seen[t] = true
+  if g.user_impl(types.Builtin.Eq, t) != none { return false }
+  match t {
+    Int | Char | Bool | Str | Never => true
+    Float => false
+    List(x) | Opt(x) => g.always_reflexive(x, &seen)
+    Map(k, v) | Res(k, v) => g.always_reflexive(k, &seen) && g.always_reflexive(v, &seen)
+    Tuple(ts) => {
+      for x in ts {
+        if !g.always_reflexive(x, &seen) { return false }
+      }
+      true
+    }
+    Named(dd, args) => {
+      if g.is_value(t) || g.is_err_ty(t) { return false }
+      let s = types.subst_of(g.tp.defs, dd, args)
+      match g.tp.defs.types[dd].kind {
+        Struct(fs) => {
+          for f in fs {
+            if !g.always_reflexive(types.subst(f.ty, s), &seen) { return false }
+          }
+          true
+        }
+        Enum(vs) => {
+          for v in vs {
+            for f in v.fields {
+              if !g.always_reflexive(types.subst(f.1, s), &seen) { return false }
+            }
+          }
+          true
+        }
+        _ => false
+      }
+    }
+    _ => false
+  }
 }
 
 /// `int64_t f(T a, T b)` (negative, 0, positive), or none when the type has no order.

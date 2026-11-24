@@ -112,8 +112,8 @@ fn take_and_put_back_falls_back_when_unsafe() uses env, fs, ffi, time {
 }
 
 /// A panic between the take and the put, caught by the caller: its variable holds a valid value
-/// (unspecified: here the empty list the take left), which it can go on changing. (A `catch` on
-/// the main thread leaks what the aborted code owned, so no leak check.)
+/// (unspecified: here the empty list the take left), which it can go on changing; and the
+/// unwinding releases what `boom` held (leak check on).
 fn a_caught_panic_leaves_a_var_parameter_valid() uses env, fs, ffi, time {
   let (out, _) = run_counted("panic", r"""
       fn boom(m: var {int: [int]}, k: int) {
@@ -132,7 +132,7 @@ fn a_caught_panic_leaves_a_var_parameter_valid() uses env, fs, ffi, time {
         p[0].push(5)
         print(p[0].len() <= 3)
       }
-      """, false)
+      """, true)
   t.eq(out, "true\ntrue\n", "")
 }
 
@@ -172,10 +172,11 @@ fn a_local_moves_at_its_last_use() uses env, fs, ffi, time {
 
 /// tests/fixtures/moves.auk (loops, branches, matches, closures, `catch`, shadowing, tail
 /// calls), owned_params.auk (direct calls, function values, recursion, clauses) and reuse.auk
-/// (arms that reuse a matched value's boxes, shared or not): the same output with and without
+/// (arms that reuse a matched value's boxes, shared or not) and leaves.auk (shared boxes of variants
+/// without fields): the same output with and without
 /// moves, and nothing leaks.
 fn moves_keep_every_result() uses env, fs, ffi, time {
-  for name in ["moves", "owned_params", "reuse"] {
+  for name in ["moves", "owned_params", "reuse", "leaves"] {
     let f = t.abs("tests/fixtures/{name}.auk")
     let a = t.auk().args(["run", f]).setenv("AUK_LEAK_CHECK", "1").output()
     t.check(a.success(), a.describe())

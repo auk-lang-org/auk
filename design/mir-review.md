@@ -55,9 +55,25 @@ The items left open on 2026-11-20, done on branch `mir-review-fixes`:
 - **`old` anywhere in `ensures`:** `collect_olds` walks the whole expression (`visit`), so `old(e)` in an `if`, block, `match` or closure is taken at entry; it was read after the call. Test `old_inside_nested_ensures`.
 - **A caught panic leaked what it unwound:** the lowering marks, at each point, what its scopes own (`mir.Stmt.Cleanup`); codegen makes calls there `invoke`s with landing pads that release it (a chain per cleanup, sharing the enclosing scopes' part); functions are no longer `nounwind` and have unwind tables. The runtime carries a panic to its `catch` by `_Unwind_ForcedUnwind`, and runtime code calling user code (sort) registers what it holds (`auk__hold`). Fallback: a frame without unwind information, or a stack overflow, jumps straight back and leaks as before. `AUK_NO_UNWIND=1` turns it off. Cost: perf suite unchanged (within ±3%); the compiler's `__text` +16%, small programs +50 KB. Linux links `libgcc_s.so.1` for the unwinder (not yet run on Linux). Test `a_caught_panic_releases_what_it_left` (`tests/fixtures/unwind.auk`).
 
+**Optimizations done (2026-11-24):** O3–O16, and O17's field order. Measured: `trees` (tests/perf) 1.80 s → 1.19 s from O14; the rest of the perf suite unchanged within noise (the machine's load was 8–11).
+- **O3/O12:** owned values move into lists and maps (`auk_arr_push_own`, new `auk_arr_set_own` and `auk_map_set_own`).
+- **O4:** a `for` over an immutable local iterates without a reference of its own.
+- **O5/O7:** a `for` iterable is pinned only in the loop; an `is` scrutinee not at all.
+- **O6:** shorthand struct fields move (`shorthand_id`).
+- **O8:** a map pattern's (and an `err` payload's) entry is found once.
+- **O9:** a self tail call passing a parameter on unchanged skips its retain/release.
+- **O10:** `stable_root` allows `let` locals in functions with self tail calls (parameters still not); a closure's `return` no longer counts as the function's tail call.
+- **O11:** an owned tuple assigned to a tuple of targets moves its fields.
+- **O13:** list and map show and list cmp call the runtime directly.
+- **O14:** a variant without fields shares one immortal box per variant (made outside task heaps).
+- **O15:** copy helpers get real bodies only if the program starts a task or makes a channel (panic stubs otherwise; `auk run --live` and `auk dive` keep them all).
+- **O16:** derived `eq` skips a boxed field whose two boxes are the same, when `eq` on it is reflexive (no float, no user `eq` inside).
+- **O17 (part):** Auk structs lay out their fields by alignment (`{bool, int, bool}`: 24 → 16 bytes); `raw struct`s, tuples and enum payloads keep declaration order.
+
 **Still open:**
-- Types with a user `eq` but no user `hash` still hash to a constant, so maps keyed by them are O(n) per lookup. Writing `fn hash(x: K): int` (with `hash_of`) fixes it; see "Follow-up" below.
-- O3–O17 have not been done.
+- Types with a user `eq` but no user `hash` still hash to a constant, so maps keyed by them are O(n) per lookup. Writing `fn hash(x: K): int` (with `hash_of`) fixes it.
+- O17's niches (`str?` as a nullable pointer, 16 → 8 bytes): a representation change for `T?` throughout lowering, codegen and the runtime's `abi.Opt*` types; not done.
+- Catch cleanup on Linux links `libgcc_s.so.1` but hasn't been run there.
 
 ## Summary
 

@@ -776,7 +776,7 @@ fn save(s: Session, file: str) uses fs, ffi {
 /// It is compiled in memory and runs in a forked child: stdin closed, stdout and stderr
 /// merged (in order) in one file.
 fn exec(s: var Session, tp: typed.TypedProgram, p: Prog): (bool, str) uses fs, env, proc, ffi {
-  let g = match drive.generate(tp, mir.progen.Mode.Run, mir.progen.no_trace()) {
+  let g = match drive.generate_with(tp, mir.progen.Mode.Run, mir.progen.no_trace(), false) {
     ok(g) => g
     err(e) => return (false, "{e}")
   }
