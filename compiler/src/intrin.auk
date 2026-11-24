@@ -138,6 +138,23 @@ pub fn rt_inline(g: var codegen.Gen, sym: str, args: [mir.Ex], ret: mir.MTy): co
     slow_and_join(&g, slow, done, sym, args, vals, ret)
     return codegen.V.Nil
   }
+  if sym == "auk_arr_make_unique" && n == 1 && args[0].ty is mir.MTy.Ptr(_) {
+    // already unique (the common case, as in a loop writing `xs[i][j]`): nothing to do
+    let vals = eval_args(&g, args)
+    let (a, slow, done) = unique_list(&g, vals[0])
+    // (the result is the list's data)
+    let data = codegen.load_ty(g, g.t_ptr, codegen.gep(g, a, ARR_DATA))
+    let fast_end = codegen.insert_block(g)
+    codegen.br(g, done)
+    codegen.switch_to(&g, slow)
+    let r = slow_call(&g, sym, args, vals, ret)
+    let slow_end = codegen.insert_block(g)
+    codegen.br(g, done)
+    codegen.switch_to(&g, done)
+    let phi = llvm.builder.build_phi(g.b, g.t_ptr, "")
+    llvm.values.add_incoming(phi, [data, r], [fast_end, slow_end])
+    return codegen.V.S(phi)
+  }
   if sym == "auk_arr_push" && n == 2 {
     let (s, size) = plain_elem(&g, args[1]) else return none
     let vals = eval_args(&g, args)

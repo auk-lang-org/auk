@@ -591,7 +591,37 @@ pub export fn auk_str_append(ps: raw.Ptr<raw.Ptr<abi.Str>>, b0: raw.Ptr<abi.Str>
 }
 
 fn bytes_eq(a: raw.Ptr<u8>, na: i64, b: raw.Ptr<u8>, nb: i64): bool uses raw =
-  na == nb && raw.compare(a, b, na) == 0
+  na == nb && mem_eq(a, b, na)
+
+/// The 8 (or 4) bytes at p, in any alignment (a constant-size copy: one load).
+fn word8(p: raw.Ptr<u8>): u64 uses raw {
+  var w: u64 = 0
+  raw.copy(raw.addr_of(&w), p, 8)
+  w
+}
+
+fn word4(p: raw.Ptr<u8>): u32 uses raw {
+  var w: u32 = 0
+  raw.copy(raw.addr_of(&w), p, 4)
+  w
+}
+
+/// Are the n bytes at a and b equal? Up to 16 bytes inline, in words (the first and the last,
+/// overlapping, so nothing past either end is read): most strings compared are short, and a
+/// call to memcmp costs more than the comparison.
+fn mem_eq(a: raw.Ptr<u8>, b: raw.Ptr<u8>, n: i64): bool uses raw {
+  if n >= 8 {
+    if n > 16 { return raw.compare(a, b, n) == 0 }
+    return word8(a) == word8(b) && word8(a.offset(n - 8)) == word8(b.offset(n - 8))
+  }
+  if n >= 4 { return word4(a) == word4(b) && word4(a.offset(n - 4)) == word4(b.offset(n - 4)) }
+  var i: i64 = 0
+  while i < n {
+    if a.at(i) != b.at(i) { return false }
+    i += 1
+  }
+  true
+}
 
 pub inline export fn auk_str_eq(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>): bool uses raw =
   a == b || bytes_eq(sdata(a), slen(a), sdata(b), slen(b))
