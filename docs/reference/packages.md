@@ -54,6 +54,7 @@ fn main(): ()! {
 | `term` | terminal colors and styles, tables, progress bars, spinners | `env` |
 | `glob` | glob patterns, and walking directories for matches | `fs` |
 | `http` | an HTTP/1.1 client (with TLS and redirects) and a server with pattern-matched routes | `net` |
+| `pg` | a PostgreSQL client: typed queries into structs, transactions, COPY, LISTEN/NOTIFY, a pool | `net`, `rand` |
 | `sup` | supervisors: restart tasks that fail, in the Erlang/OTP style | `time` |
 | `splash` | live server-rendered pages in the style of Phoenix LiveView | `net` |
 

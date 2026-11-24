@@ -1,0 +1,9 @@
+[package]
+name = "pg"
+version = "0.1.0"
+effects = ["net", "rand"]
+
+[deps]
+encoding = "^0.1"
+hash = "^0.1"
+json = "^0.1"

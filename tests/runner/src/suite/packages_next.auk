@@ -11,7 +11,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time = [
   t.test("markdown_renders_safely_from_an_app", markdown_renders_safely_from_an_app),
 ]
 
-let PKGS = ["term", "template", "markdown"]
+let PKGS = ["term", "template", "markdown", "pg"]
 
 fn raft(dir: str, args: [str]): cmd.Out uses env, ffi, time {
   t.raft().args(args).cwd(dir).setenv("RAFT_REGISTRY", t.abs("packages")).output()
