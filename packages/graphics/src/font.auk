@@ -263,7 +263,8 @@ pub fn mask(fc: var Face, g: int, quarter: int): graphics.font.raster.Mask {
   if g < 0 || g >= fc.font.glyphs {
     return graphics.font.raster.EMPTY
   }
-  fc.masks[slot_of(&fc, g, quarter)]
+  let s = slot_of(&fc, g, quarter)
+  fc.masks[s]
 }
 
 /// The index in `masks` of glyph `g`'s mask at `quarter` quarter-pixels, making it if needed.
@@ -291,7 +292,9 @@ fn run(fc: var Face, line: str): Run {
       var r = Run { a: [], mw: [], dx: [], dy: [], w }
       for j in 0..gs.len() {
         let ix = floor(xs[j])
-        let m = fc.masks[slot_of(&fc, gs[j], int((xs[j] - ix) * 4.0))]
+        // the slot first: it may add the mask (`fc.masks` is read before its index runs)
+        let s = slot_of(&fc, gs[j], int((xs[j] - ix) * 4.0))
+        let m = fc.masks[s]
         if m.w > 0 {
           r.a.push(m.a)
           r.mw.push(m.w)

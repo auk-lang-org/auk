@@ -135,7 +135,7 @@ pub let CODES: [(str, str)] = [
   ("E0251", "`!` on a value that is not `T?` or `T!`"),
   ("E0252", "`?.` on `T!` (optional chaining is for `T?` only)"),
   ("E0253", "`?.` on a non-optional value"),
-  ("E0254", "`else e =>` on an optional"),
+  ("E0254", "`else e =>` with no error to bind"),
   ("E0255", "`else` on a value that can't fail"),
   ("E0260", "operator not applicable to these types"),
   ("E0261", "operator not defined for a user type (missing `add`/`sub`/...)"),

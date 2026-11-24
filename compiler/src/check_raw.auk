@@ -619,6 +619,37 @@ fn less(p: int, q: int, u: bool): bool {
   if u { (p ^ min) < (q ^ min) } else { p < q }
 }
 
+/// `x >> s` shifting in zeros (0 <= s < 64).
+fn lshr(x: int, s: int): int = if s == 0 { x } else { (x >> s) & ((1 << (64 - s)) -% 1) }
+
+/// `x / y` and `x % y` of the 64-bit patterns `x` and `y` (y != 0): unsigned when `u`, else
+/// signed and wrapping as the machine does (`MIN / -1` is `MIN`, `MIN % -1` is 0).
+fn divrem(x: int, y: int, u: bool): (int, int) {
+  if !u {
+    if y == -1 { return (0 -% x, 0) }
+    return (x / y, x % y)
+  }
+  if y < 0 {
+    // y >= 2^63: the quotient is 0 or 1
+    return if less(x, y, true) { (0, x) } else { (1, x -% y) }
+  }
+  if x >= 0 { return (x / y, x % y) }
+  // x >= 2^63: halve it (now signed-safe), divide, then correct the remainder
+  var q = (lshr(x, 1) / y) << 1
+  var r = x -% q *% y
+  if !less(r, y, true) {
+    q += 1
+    r = r -% y
+  }
+  (q, r)
+}
+
+/// The shift amount of a `t` modulo its width (as the machine shifts in the runtime's dialect).
+fn shift_amount(y: int, t: types.Ty): int = match t {
+  Fixed(k) => y & (types.fx_bits(k) - 1)
+  _ => y & 63
+}
+
 /// Evaluate a constant expression of the runtime's dialect (the checker hasn't typed it).
 fn eval(c: var check.Checker, ev: var Eval, m: int, e: ast.Expr, want: types.Ty?): (typed.ConstVal, types.Ty)? {
   let fx = match want {
@@ -690,16 +721,16 @@ fn eval(c: var check.Checker, ev: var Eval, m: int, e: ast.Expr, want: types.Ty?
           Div | Rem => if y == 0 {
             c.err_in(m, diag.new("E0421", r.span, "division by zero in a constant"))
             none
-          } else if op == ast.BinOp.Div {
-            ci(x / y, at)
           } else {
-            ci(x % y, at)
+            // unsigned 64-bit values are kept as their bit patterns; narrower ones are >= 0
+            let (q, rem) = divrem(x, y, u)
+            ci(if op == ast.BinOp.Div { q } else { rem }, at)
           }
           BitAnd => ci(x & y, at)
           BitOr => ci(x | y, at)
           BitXor => ci(x ^ y, at)
-          Shl => ci(x << (y & 63), at)
-          Shr => ci(x >> (y & 63), at)
+          Shl => ci(x << shift_amount(y, at), at)
+          Shr => ci(if u { lshr(x, shift_amount(y, at)) } else { x >> shift_amount(y, at) }, at)
           Eq => ci(if x == y { 1 } else { 0 }, types.Ty.Bool)
           Ne => ci(if x != y { 1 } else { 0 }, types.Ty.Bool)
           Lt => ci(if less(x, y, u) { 1 } else { 0 }, types.Ty.Bool)

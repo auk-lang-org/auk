@@ -30,7 +30,22 @@ fn pick(c: bool, a: [int], b: [int]): [int] {
   z
 }
 
+fn keep_p(p: P): [P] {
+  var out: [P] = []
+  out.push(p)
+  out
+}
+
+/// Shorthand field bindings borrow the matched value: it isn't moved while they're live.
+fn shorthand(p: P): str = match p {
+  P { name, xs } => {
+    let all = keep_p(p)
+    "{name} {xs[0]} {all.len()}"
+  }
+}
+
 fn main() {
+  print(shorthand(P { name: "al" + "ice", xs: [41, 2] }))
   // loop back edge: v read each iteration
   var v: [int] = []
   var keep: [[int]] = []

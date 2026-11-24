@@ -258,9 +258,16 @@ pub fn build_native(cx: resolve.Sources, path: str, out: str, debuginfo: bool): 
   var tr = mir.progen.no_trace()
   tr.lines = debuginfo
   let g = generate(tp, mir.progen.Mode.Release, tr)?
-  if g.holes.len() > 0 {
-    var s = "error: `{path}` still has {g.holes.len()} unfilled hole(s); `auk build` needs a complete program\n"
-    for h in g.holes { s = s + "  {h}\n" }
+  // the holes of code that was emitted, else any in the project (unreachable code isn't emitted)
+  // outside `test` blocks, which a release build never compiles
+  let hs = if g.holes.len() > 0 {
+    g.holes
+  } else {
+    holes.discover(tp).filter(h => !h.context.starts_with("test ")).map(h => "{h.file}:{h.span.line}:{h.span.col}: unfilled hole (expected {h.expected})")
+  }
+  if hs.len() > 0 {
+    var s = "error: `{path}` still has {hs.len()} unfilled hole(s); `auk build` needs a complete program\n"
+    for h in hs { s = s + "  {h}\n" }
     s = s + "  (fill them in, or use `auk run` / `auk test`, which allow holes)\n"
     return fail(s)
   }

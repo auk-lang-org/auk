@@ -1739,7 +1739,18 @@ pub fn let_stmt(c: var check.Checker, e: ast.Expr, mutable: bool, pat: ast.Pat, 
   }
   // the else arm: no bindings of the pattern are visible in it
   c.push_scope()
-  let binder = c.else_binder(arm, err)
+  // a refutable pattern on a `T!`: the `else` also runs when the value is there but doesn't
+  // match, and then there is no error to bind
+  let binder = match (kind, arm.binder) {
+    (UnwrapRefutable(false), some(b)) => {
+      c.err(
+        diag.new("E0254", b.span, "`else {b.name} =>` binds an error, but this `else` also runs when the value is there and the pattern doesn't match, so there may be none")
+          .note("write `else {{ ... }}`, or `match` on the value to handle the error and the mismatch apart"),
+      )
+      c.else_binder(arm, err)
+    }
+    _ => c.else_binder(arm, err)
+  }
   let diverge_only = match kind {
     Refutable | UnwrapRefutable(_) => true
     _ => false

@@ -39,6 +39,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time = [
   t.test("unwrap_plain_value", unwrap_plain_value),
   t.test("else_on_plain_value", else_on_plain_value),
   t.test("else_binder_on_optional", else_binder_on_optional),
+  t.test("else_binder_on_refutable_result", else_binder_on_refutable_result),
   t.test("refutable_let_else_must_diverge", refutable_let_else_must_diverge),
   t.test("fail_outside_fallible_function", fail_outside_fallible_function),
   t.test("fail_with_wrong_value", fail_with_wrong_value),
@@ -450,6 +451,16 @@ fn else_binder_on_optional() uses env, fs, ffi, time {
     "`else e =>` binds an error, but the value is optional (`T?`), so there is none",
   )
   fix(d, (2, 28, 2, 33), "")
+}
+
+/// `let A(s) = r() else e =>` on a `T!`: the `else` also runs when the value is there but isn't
+/// an `A`, so there may be no error for `e`.
+fn else_binder_on_refutable_result() uses env, fs, ffi, time {
+  let _ = one(
+    "enum E {{ A(s: str), B }}\nfn r(): E! = B\nfn f(): str {{\n  let A(s) = r() else e => {{ return \"{{e}}\" }}\n  s\n}}\n",
+    "E0254",
+    "`else e =>` binds an error, but this `else` also runs when the value is there and the pattern doesn't match, so there may be none",
+  )
 }
 
 fn refutable_let_else_must_diverge() uses env, fs, ffi, time {

@@ -23,6 +23,7 @@
 /// Runtime functions that never return (marked `noreturn cold`).
 let NORETURN = [
   "auk_assert_fail",
+  "auk_const_cycle",
   "auk_ensures_fail",
   "auk_hole",
   "auk_panic_div_zero",

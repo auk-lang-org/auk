@@ -447,6 +447,40 @@ pub export fn auk_panic_str(loc: raw.Ptr<u8>, msg: raw.Ptr<u8>): never uses raw,
   auk__panic(loc, msg, c_strlen(msg))
 }
 
+/// The location of a constant-cycle panic: `<file>:<line>:<col>` (the file's text is shared by
+/// every constant of a module, so each getter carries only its name).
+raw thread var cycle_loc: Bytes2048 = Bytes2048 {}
+
+/// Append the decimal text of v (>= 0) to the n bytes of buf, within the bound.
+fn put_uint(buf: raw.Ptr<u8>, n: usize, v: i64): usize uses raw, ffi {
+  var d: [u8; 24]
+  let p: raw.Ptr<u8> = raw.cast(raw.addr_of(&d))
+  var i: i64 = 23
+  p.at(i) = 0
+  var u: u64 = if v < 0 { 0 } else { u64(v) }
+  i -= 1
+  p.at(i) = u8(48 + u % 10)
+  u /= 10
+  while u != 0 {
+    i -= 1
+    p.at(i) = u8(48 + u % 10)
+    u /= 10
+  }
+  put_part(buf, n, p.offset(i))
+}
+
+/// A constant read while it is being computed (its getter's cycle check).
+export fn auk_const_cycle(file: raw.Ptr<u8>, line: i64, col: i64, name: raw.Ptr<u8>): never uses raw, ffi {
+  let loc: raw.Ptr<u8> = raw.cast(raw.addr_of(&cycle_loc))
+  var n = put_part(loc, 0, file)
+  n = put_part(loc, n, ":")
+  n = put_uint(loc, n, line)
+  n = put_part(loc, n, ":")
+  n = put_uint(loc, n, col)
+  loc.at(n) = 0
+  auk__panic3(loc, "constant `", name, "` depends on itself (it is read while it is being computed)")
+}
+
 pub export fn auk_panic_overflow(loc: raw.Ptr<u8>, op: raw.Ptr<u8>): never uses raw, ffi =
   auk__panic3(loc, "integer overflow in `", op, "`")
 

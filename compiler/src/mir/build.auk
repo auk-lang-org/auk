@@ -63,15 +63,16 @@ pub fn generate(
   g.lines = trace.lines
   g.dbg = mir.progen.Debug { on: trace.debug, core: false }
   var tests: [(int, int)] = []
+  // only what the roots reach is emitted (and only the constants it reads are computed at
+  // startup): `main` (below), the root package's tests under `auk test`, and `export fn`s
   for i, inst in tp.instances {
-    // an imprint's initializer ran at compile time; only its value is emitted
     match inst.body {
-      Const(c) => if g.imprints.contains(c) { continue }
+      Const(_) => continue
       Test(t) => {
         if mode != mir.progen.Mode.Test || !g.in_root_pkg(tp.tests[t].module) { continue }
         tests.push((t, i))
       }
-      _ => {}
+      Fn(f) => if tp.fns[f].export == 0 { continue }
     }
     emit(&g, i)
     drain(&g)

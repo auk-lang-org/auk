@@ -49,9 +49,17 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("peek_prints_source_and_value", peek_prints_source_and_value),
   t.test("contract_failures", contract_failures),
   t.test("build_refuses_holes", build_refuses_holes),
+  t.test("hashes_agree_with_eq", hashes_agree_with_eq),
+  t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
+  t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
   t.test("control_flow_and_formatting", control_flow_and_formatting),
   t.test("operands_are_read_before_later_ones_run", operands_are_read_before_later_ones_run),
+  t.test("places_and_operands_read_in_order", places_and_operands_read_in_order),
+  t.test("assignments_and_asserts_read_in_order", assignments_and_asserts_read_in_order),
+  t.test("inclusive_ranges_end_at_the_largest_int", inclusive_ranges_end_at_the_largest_int),
+  t.test("expression_main_loop_releases_each_iteration", expression_main_loop_releases_each_iteration),
+  t.test("loops_reaching_user_eq_check_for_cancel", loops_reaching_user_eq_check_for_cancel),
   t.test("runtime_bindings_link", runtime_bindings_link),
   t.test("imprints_are_computed_at_compile_time", imprints_are_computed_at_compile_time),
   t.test("imprint_errors", imprint_errors),
@@ -1039,6 +1047,78 @@ fn contract_failures() uses env, fs, ffi, time {
     """, "unwrapped `none`")
 }
 
+/// Values that `eq` calls equal hash the same (map keys, `unique()`): a type with the user's
+/// own `eq` (and anything containing it), and maps, which have no derived hash, as keys.
+fn hashes_agree_with_eq() uses env, fs, ffi, time {
+  expect_out("hash_eq", r"""
+      struct K { name: str, junk: int }
+      fn eq(a: K, b: K): bool = a.name == b.name
+      struct W { k: K, n: int }
+      fn main() {
+        var m: {K: int} = {}
+        for i in 0..50 { m[K { name: "x", junk: i }] = i }
+        print("{m.len()} {m[K { name: "x", junk: -1 }]}")
+        print([K { name: "a", junk: 1 }, K { name: "a", junk: 2 }, K { name: "b", junk: 2 }].unique().len())
+        let ws = [W { k: K { name: "a", junk: 1 }, n: 1 }, W { k: K { name: "a", junk: 2 }, n: 1 }]
+        print(ws.unique().len())
+        print([[K { name: "a", junk: 1 }], [K { name: "a", junk: 3 }]].unique().len())
+        var mm: {{str: int}: int} = {}
+        mm[{"a": 1, "b": 2}] = 1
+        mm[{"b": 2, "a": 1}] = 2
+        mm[{"c": 3}] = 3
+        print("{mm.len()} {mm[{"a": 1, "b": 2}]}")
+        var lm: {[{str: int}]: int} = {}
+        lm[[{"a": 1}]] = 1
+        lm[[{"a": 1}]] = 2
+        print("{lm.len()} {[[{"a": 1}], [{"a": 1}], [{"a": 2}]].unique().len()}")
+        // a map with a removed entry hashes as one built without it; values count
+        var r = {"a": 1, "x": 9, "b": 2}
+        r.remove("x")
+        mm[r] = 4
+        mm[{"a": 1, "b": 3}] = 5
+        print("{mm.len()} {mm[{"b": 2, "a": 1}]}")
+        // maps as keys hash apart (not to one bucket): many distinct ones stay fast
+        var big: {{int: int}: int} = {}
+        for i in 0..20000 { big[{i: i % 7, -i: 1}] = i }
+        print("{big.len()} {big[{-5: 1, 5: 5}]}")
+      }
+      """, "1 49\n2\n1\n1\n2 2\n1 2\n3 4\n20000 5\n")
+}
+
+/// A top-level `let` read while it is being computed panics (no zero value, no crash).
+fn constants_reading_themselves_panic() uses env, fs, ffi, time {
+  expect_panic("const_cycle", r"""
+      let A: str = "a" + b_of()
+      let B: str = "b" + a_of()
+      fn a_of(): str = A
+      fn b_of(): str = B
+      fn main() {
+        print(A)
+        print(B)
+      }
+      """, "constant `A` depends on itself")
+  expect_panic("const_cycle_fn", r"""
+      let F: (int) => int = make()
+      fn make(): (int) => int {
+        let g = F
+        print(g(1))
+        x => x + 1
+      }
+      fn main() { print(F(2)) }
+      """, "constant `F` depends on itself")
+}
+
+/// Only the constants that reachable code reads are computed: one that only an unused function
+/// reads never runs (here it would panic at startup).
+fn unused_constants_never_run() uses env, fs, ffi, time {
+  expect_out("unused_const", r"""
+      let BAD: int = [1, 2][5]
+      let USED: int = 2 + 3
+      fn unused(): int = BAD
+      fn main() { print("hi {USED}") }
+      """, "hi 5\n")
+}
+
 fn build_refuses_holes() uses env, fs, ffi, time {
   let d = scratch("holes")
   let p = paths.join(d, "h.auk")
@@ -1056,6 +1136,22 @@ fn build_refuses_holes() uses env, fs, ffi, time {
   let o = auk(["run", p])
   assert o.code == some(101)
   assert o.stderr.contains("panic: unfilled hole (expected int)")
+  // a hole in a function that is never called is refused too (it isn't compiled)
+  t.write(p, "fn f(): int {{ ?? }}\nfn main() {{ print(1) }}\n")
+  let o = auk(["build", p, "-o", paths.join(d, "h")])
+  assert o.code == some(1)
+  t.check(o.stderr.contains("h.auk:1:15: unfilled hole (expected int)"), o.stderr)
+  // and so is one in a constant nothing reads
+  t.write(p, "let C: int = ??\nfn main() {{ print(1) }}\n")
+  let o = auk(["build", p, "-o", paths.join(d, "h")])
+  assert o.code == some(1)
+  t.check(o.stderr.contains("h.auk:1:14: unfilled hole (expected int)"), o.stderr)
+  // but not one in a test block, which a release build never compiles
+  t.write(p, "fn main() {{ print(1) }}\ntest \"t\" {{\n  let x: int = ??\n  assert x == 1\n}}\n")
+  let o = auk(["build", p, "-o", paths.join(d, "h")])
+  t.check(o.code == some(0), o.stderr)
+  assert fs.exists(paths.join(d, "h"))
+  let _ = fs.remove(paths.join(d, "h"))
   // a complete program builds and runs
   t.write(p, r"""
     fn main(args: [str]): int {
@@ -2366,4 +2462,360 @@ fn operands_are_read_before_later_ones_run() uses env, fs, ffi, time {
       """, r"""
       ([1, 2], 1) (1, 5) [[1, 2], [0]] V([1, 2], 1) [1, 2] 1 [3] ([1, 2], 1)
       """)
+}
+
+/// Places and `&` arguments evaluate their indexes before reading their containers, so an index
+/// that reassigns or copies the container can't leave the write in freed or shared memory; the
+/// other operands (binary operators, indexing, map literals, closure callees, ranges and
+/// slices) are read before later ones change them; and NaN inside a tuple is unordered, as on
+/// its own.
+fn places_and_operands_read_in_order() uses env, fs, ffi, time {
+  expect_out("place_order", r"""
+      fn keep(saved: var [[int]], a: [[int]]): int {
+        saved = a
+        0
+      }
+      fn reset(a: var [[str]]): int {
+        a = [["new"]]
+        0
+      }
+      fn h(p: var [int], b: int) {
+        p.push(b)
+      }
+      fn clr(a: var [[int]]): int {
+        a = [[7]]
+        3
+      }
+      fn g(a: int, z: var int, b: int): int {
+        z = a + b
+        a
+      }
+      fn main() {
+        // places: indexes run before the containers are read
+        var a = [[1, 2], [3]]
+        var saved: [[int]] = []
+        a[0][keep(&saved, a)] = 99
+        a[1][keep(&saved, a)] += 50
+        var mm = {"x": [1]}
+        var sm: {str: [int]} = {}
+        mm["x"][0] = {
+          sm = mm
+          5
+        }
+        print("{a} {saved} {mm} {sm}")
+        var w = [["x", "y"], ["z"]]
+        w[0][reset(&w)] = "w"
+        print(w)
+        var i = 0
+        var y = 5
+        var m = [10, 20]
+        m[{
+          i = 1
+          i
+        }] = y + {
+          y = 6
+          0
+        }
+        print("{m} {i}")
+        // `&` arguments: the element after the later arguments
+        var b = [[1], [2]]
+        h(&b[0], clr(&b))
+        var c = [[1], [2]]
+        var j = 0
+        h(&c[j], {
+          j = 1
+          c = [[5], [6]]
+          9
+        })
+        var n = 1
+        var z = 0
+        let r = g(n, &z, {
+          n = 5
+          1
+        })
+        print("{b} {c} {r} {z}")
+        // operators, indexing, map literals, closures, ranges and slices
+        var x = 1
+        let e1 = x == {
+          x = 2
+          2
+        }
+        var s = "a"
+        let e2 = s + {
+          s = "zz"
+          "b"
+        }
+        var xs = [1, 2, 3]
+        let e3 = xs[{
+          xs = [7, 8, 9]
+          0
+        }]
+        var k = "k"
+        let e4 = { k: {
+          k = "q"
+          1
+        } }
+        print("{e1} {e2} {e3} {e4}")
+        let pre = "A" + "{1}"
+        var cl = (v: int) => "{pre}{v}"
+        let e5 = cl({
+          cl = (v: int) => "B{v}"
+          1
+        })
+        var lo = 1
+        var rs: [int] = []
+        for q in lo..{
+          lo = 3
+          4
+        } {
+          rs.push(q)
+        }
+        var lo2 = 0
+        let rl = lo2..{
+          lo2 = 2
+          3
+        }
+        var cs = ['a', 'b', 'c', 'd']
+        var from = 1
+        let sl = cs[from..{
+          from = 0
+          cs = ['x']
+          3
+        }]
+        var ds = ['a', 'b', 'c', 'd']
+        var from2 = 1
+        let st = str(ds[from2..{
+          from2 = 0
+          ds = ['x']
+          3
+        }])
+        print("{e5} {rs} {rl} {sl} {st}")
+        // NaN inside a tuple (or a list of them) is unordered, as on its own
+        let nan = 0.0 / 0.0
+        print("{(nan, 1) < (1.0, 1)} {(nan, 1) <= (1.0, 1)} {(nan, 1) > (1.0, 1)} {(nan, 1) >= (1.0, 1)}")
+        print("{(nan, 1) >= (nan, 1)} {(1.0, nan) < (2.0, nan)} {(1.0, 2) < (1.0, 3)} {(2.0, 1) >= (1.0, 9)}")
+        print("{((1, nan), 2) > ((1, 0.5), 2)} {((1, 0.5), nan) < ((1, 0.7), nan)} {[(nan, 1)] < [(1.0, 1)]}")
+      }
+      """, r"""
+      [[99, 2], [53]] [[99, 2], [3]] {"x": [5]} {"x": [1]}
+      [["w"]]
+      [10, 5] 1
+      [[7, 3]] [[5, 9], [6]] 1 2
+      false ab 1 {"k": 1}
+      A11 [1, 2, 3] [0, 1, 2] ['b', 'c'] bc
+      false false false false
+      false true true true
+      false true false
+      """)
+}
+
+/// More of the same: a tuple of places takes the value as it was before their indexes ran; a
+/// compound assignment through a user operator evaluates the value, then the target's indexes
+/// (once), as a built-in one does; `assert l < r` reads `l` before `r` runs; and a user `cmp`
+/// that returns any negative int still orders a tuple holding a float.
+fn assignments_and_asserts_read_in_order() uses env, fs, ffi, time {
+  expect_out("assign_order", r"""
+      struct V { x: int }
+      fn add(a: V, b: V): V = V { x: a.x + b.x }
+      struct K { v: int }
+      fn cmp(a: K, b: K): int = if a.v < b.v { -9223372036854775807 - 1 } else if a.v > b.v { 1 } else { 0 }
+      fn tick(n: var int, tag: str): int {
+        n += 1
+        print("{tag}{n}")
+        0
+      }
+      fn main() {
+        var a = [0, 0]
+        var b = 0
+        var t = (1, 2)
+        (a[{
+          t = (9, 9)
+          0
+        }], b) = t
+        var s = ["x" + "y", "z" + "w"]
+        var u = ("a" + "b", "c" + "d")
+        var c = ""
+        (s[{
+          u = ("q" + "q", "r" + "r")
+          0
+        }], c) = u
+        var a2 = [0, 0]
+        var t2 = (1, 2)
+        (b, a2[{
+          t2 = (7, 7)
+          1
+        }]) = t2
+        print("{a} {s} {c} {a2} {b}")
+        var n = 0
+        var vs = [V { x: 1 }, V { x: 2 }]
+        vs[tick(&n, "i")] += V { x: tick(&n, "v") + 10 }
+        var ns = [1, 2]
+        ns[tick(&n, "j")] += tick(&n, "w") + 10
+        print("{vs[0].x} {ns[0]}")
+        var x = 1
+        assert x < {
+          x = 5
+          3
+        }
+        let p = (K { v: 1 }, 0.5)
+        let q = (K { v: 2 }, 0.5)
+        print("{p < q} {p <= q} {q > p} {q < p}")
+      }
+      """, r"""
+      [1, 0] ["ab", "zw"] cd [0, 2] 1
+      v1
+      i2
+      w3
+      j4
+      11 11
+      true true true false
+      """)
+}
+
+/// `for i in a..=b` stops after `b` even when `b` is the largest int (`i + 1` would wrap), in
+/// both loop forms (blocked: no call in the body; plain), and runs nothing when `a > b`; so
+/// does the range as a value (`let r = a..=b`).
+fn inclusive_ranges_end_at_the_largest_int() uses env, fs, ffi, time {
+  expect_out("inclusive_max", r"""
+      fn one(x: int): int = 1
+      fn main() {
+        let max = 9223372036854775807
+        let min = -max - 1
+        var a = 0
+        for i in (max - 2)..=max { a += 1 }
+        var b = 0
+        for i in (max - 2)..=max { b += one(i) }
+        var c = 0
+        for i in (max - 3000)..=max {
+          if i == max - 5 { continue }
+          c += 1
+        }
+        var d = 0
+        for i in 5..=4 { d += 1 }
+        var e = 0
+        for i in min..=min { e += 1 }
+        var f = 0
+        for i in 0..=2050 { f += i }
+        var g = 0
+        for i in 0..=3000 {
+          if i == 2500 { break }
+          g += 1
+        }
+        print("{a} {b} {c} {d} {e} {f} {g}")
+        // a range as a value too
+        let r = (max - 1)..=max
+        var h = 0
+        for i in r { h += 1 }
+        print("{r.len()} {h} {(min..=min).len()} {(5..=4).len()} {(1..=3)}")
+      }
+      """, "3 3 3000 0 1 2102275 2500\n2 2 1 0 [1, 2, 3]\n")
+}
+
+/// `fn main() = while ... { ... }`: each iteration's locals are released when it ends, also in
+/// a release build (only what `main`'s own body block holds is left to the process's exit).
+fn expression_main_loop_releases_each_iteration() uses env, fs, ffi, time {
+  let d = scratch("expr_main_loop")
+  let p = paths.join(d, "main.auk")
+  t.write(p, r"""
+      fn main() uses env = while env.read_line() != none {
+        let s = "abcdefghij".repeat(100) + "{1}"
+        if s.len() == 0 { print(s) }
+      }
+      """)
+  let ir = run_ok(["ir", "--release", p])
+  t.check(!ir.contains("auk_exit_fast"), "a loop's locals are released every iteration:\n{ir}")
+  let q = paths.join(d, "block.auk")
+  t.write(q, r"""
+      fn main() {
+        let s = "abcdefghij".repeat(100) + "{1}"
+        print(s.len())
+      }
+      """)
+  t.check(run_ok(["ir", "--release", q]).contains("auk_exit_fast"), "a block body's locals are left to the exit")
+}
+
+/// A loop body that runs a user `eq` (`==` on a type with one, or inside one; a map lookup by
+/// such a key) or `show` (an `any S`'s) isn't run in blocks of 1024 iterations between
+/// cancellation checks: the `eq` may take long. One that compares only with derived equality,
+/// or calls only runtime functions that never compare (`len`), still is.
+fn loops_reaching_user_eq_check_for_cancel() uses env, fs, ffi, time {
+  let d = scratch("short_body_eq")
+  let p = paths.join(d, "main.auk")
+  t.write(p, r"""
+      struct P { k: int }
+      fn eq(a: P, b: P): bool = a.k % 10 == b.k % 10
+      struct W { p: P }
+      struct Q { k: int }
+      fn same(xs: [P], y: P): int {
+        var n = 0
+        for x in xs {
+          if x == y { n += 1 }
+        }
+        n
+      }
+      fn deep(xs: [W], y: W): int {
+        var n = 0
+        for x in xs {
+          if x == y { n += 1 }
+        }
+        n
+      }
+      fn shown(xs: [Q]): int {
+        var n = 0
+        for x in xs { n += "{x}".len() }
+        n
+      }
+      fn plain(xs: [Q], y: Q): int {
+        var n = 0
+        for x in xs {
+          if x == y { n += 1 }
+        }
+        n
+      }
+      fn counted(xs: [P], m: int): int {
+        var n = 0
+        for i in 0..m { n += xs.len() + i }
+        n
+      }
+      fn vtable(xs: [int], a: any Show): int {
+        var n = 0
+        for x in xs { n += "{a}".len() }
+        n
+      }
+      fn keyed(xs: [int], m: {P: int}): int {
+        var n = 0
+        for x in xs { n += m[P { k: x }] }
+        n
+      }
+      fn bump(xs: [int], f: (var int) => int): int {
+        var n = 0
+        for x in xs { n += f(&n) }
+        n
+      }
+      fn main() {
+        print(same([P { k: 1 }, P { k: 11 }], P { k: 21 }))
+        print(deep([W { p: P { k: 1 } }], W { p: P { k: 11 } }))
+        print(shown([Q { k: 1 }]))
+        print(plain([Q { k: 1 }], Q { k: 1 }))
+        print(counted([P { k: 1 }], 3))
+        print(vtable([1], Q { k: 1 }))
+        print(keyed([1], {P { k: 1 }: 5}))
+        print(bump([1, 2], (x: var int) => {
+          x += 1
+          1
+        }))
+      }
+      """)
+  let ir = run_ok(["ir", p])
+  let blocked = (name: str) => ir.split("_{name}(AukArr * v0")[2].split("\n}}\n")[0].contains("INT64_C(1024)")
+  t.check(!blocked("same"), "`==` with a user `eq`")
+  t.check(!blocked("deep"), "`==` reaching a user `eq` inside a struct")
+  t.check(blocked("shown"), "interpolating a derived `show`")
+  t.check(blocked("plain"), "`==` with derived equality")
+  t.check(blocked("counted"), "`len` on a list of a type with a user `eq`")
+  t.check(!blocked("vtable"), "interpolating an `any Show`")
+  t.check(!blocked("keyed"), "a map lookup by a key with a user `eq`")
+  // a closure called with a `&` argument isn't retained for the call (`auk_retain((f).env)`)
+  let body = ir.split("_bump(AukArr * v0")[2].split("\n}}\n")[0]
+  t.check(!body.contains(").env)"), "closure retained around its call:\n{body}")
 }

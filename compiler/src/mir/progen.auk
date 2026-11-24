@@ -526,11 +526,26 @@ pub fn const_getter(g: var Gen, c: int): int {
   let gs = g.global("{name}_s", mir.MTy.I32, none, false)
   let v = g.global_ex(gv)
   let s = g.global_ex(gs)
+  // computes the value on the first read; panics on a read while it is being computed
+  let slow = g.declare("{name}_first", [], mir.MTy.Void, mir.Abi.Auk)
   var b = mir.new_body()
-  // the imprint evaluator reports progress (to attribute a panic) and cycles
-  if g.imprint_eval {
+  // read while it is being computed: a cycle (the imprint evaluator reports it as E0115); an
+  // initializer of literals alone runs no code that could read it
+  let k = g.tp.consts[c]
+  let (_, item) = g.body_item(typed.BodyRef.Const(c))
+  let plain = match item {
+    Let(cd) => plain_init(cd.value) && plain_ty(ty)
+    _ => false
+  }
+  if !plain {
     b.open_if(mir.bin(mir.BOp.Eq, s, mir.int_as(1, mir.MTy.I32)))
-    b.do_(mir.rt("auk__imprint_mark", [mir.int_as(67, mir.MTy.I32), mir.i64(c)], mir.MTy.Void))
+    if g.imprint_eval {
+      b.do_(mir.rt("auk__imprint_mark", [mir.int_as(67, mir.MTy.I32), mir.i64(c)], mir.MTy.Void))
+    }
+    // one shared runtime helper: each getter carries only its name (the file's text is shared)
+    let file = mir.cstr(g.tp.program.mods[k.module].file)
+    b.do_(mir.rt("auk_const_cycle", [file, mir.i64(k.span.line), mir.i64(k.span.col), mir.cstr(k.name)], mir.MTy.Void))
+    b.emit(mir.Stmt.Unreachable)
     b.close()
   }
   b.open_if(mir.bin(mir.BOp.Eq, s, mir.int_as(0, mir.MTy.I32)))
@@ -548,8 +563,14 @@ pub fn const_getter(g: var Gen, c: int): int {
     b.do_(mir.rt("auk__imprint_mark", [mir.int_as(69, mir.MTy.I32), mir.i64(c)], mir.MTy.Void))
   }
   b.close()
-  b.emit(mir.Stmt.Ret(v))
-  g.define(getter, b)
+  g.define(slow, b)
+  // the getter (inlined where it is read) only tests the state; the rest is out of line
+  var gb = mir.new_body()
+  gb.open_if(mir.bin(mir.BOp.Ne, s, mir.int_as(2, mir.MTy.I32)))
+  gb.do_(g.call(slow, []))
+  gb.close()
+  gb.emit(mir.Stmt.Ret(v))
+  g.define(getter, gb)
   let free = g.declare("{name}_free", [], mir.MTy.Void, mir.Abi.Auk)
   var fb = mir.new_body()
   match g.release(ty, v) {
@@ -564,6 +585,31 @@ pub fn const_getter(g: var Gen, c: int): int {
   g.define(free, fb)
   g.const_order.push((getter, free))
   getter
+}
+
+/// A constant initializer of literals alone (in lists, maps and tuples, maybe negated): it
+/// calls nothing, reads no constant and can't panic, so it can't read the constant it computes.
+fn plain_init(e: ast.Expr): bool {
+  match e.kind {
+    Lit(_) => true
+    Measured(x, _) => plain_init(x)
+    Unary(_, x) => plain_init(x)
+    List(xs) | Tuple(xs) => xs.all(plain_init)
+    Map(es) => es.all(kv => plain_init(kv.0) && plain_init(kv.1))
+    _ => false
+  }
+}
+
+/// A type without user types (whose conversions or hashing could run user code).
+fn plain_ty(t: types.Ty): bool {
+  match t {
+    Int | Float | Bool | Char | Str => true
+    List(x) | Opt(x) => plain_ty(x)
+    Map(k, v) => plain_ty(k) && plain_ty(v)
+    Tuple(ts) => ts.all(plain_ty)
+    Measured(x, _) => plain_ty(x)
+    _ => false
+  }
 }
 
 /// An expression for the compile-time value `v` of type `t`, built (by statements appended
@@ -1891,13 +1937,20 @@ fn derive_cmp(g: var Gen, t: types.Ty, f: int): mir.Body {
   b
 }
 
-/// `uint64_t f(T)` for map keys, or none.
+/// `uint64_t f(T)` for map keys, or none. It agrees with `eq_fn`: values it calls equal hash
+/// the same. A map's hash doesn't depend on its insertion order (`auk_map_hash`); a type with
+/// the user's own `eq` hashes to a constant, and a type containing one combines that constant.
 pub fn hash_fn(g: var Gen, t: types.Ty): mir.FRef? {
   match t {
     Str => return some(mir.FRef.Rt("auk_str_hash"))
     List(_) => return some(mir.FRef.Rt("auk_arr_hash"))
-    Map(_, _) | Fn(_, _) | Task(_) | Any(_) => return none
+    Map(_, _) => return some(mir.FRef.Rt("auk_map_hash"))
+    Fn(_, _) | Task(_) | Any(_) => return none
     _ => {}
+  }
+  match g.user_impl(types.Builtin.Eq, t) {
+    some(_) => return some(g.const_hash(t))
+    none => {}
   }
   if mir.types.is_foreign(g.info, t) {
     return some(
@@ -1915,6 +1968,15 @@ pub fn hash_fn(g: var Gen, t: types.Ty): mir.FRef? {
   if !g.can(t, types.Builtin.Eq, &seen) || g.is_err_ty(t) { return none }
   some(mir.FRef.Fn(g.helper("hash", t, [d(t)], mir.MTy.U64, (g, f) => g.derive_hash(t, f))))
 }
+
+/// A hash of `t` that is always 0.
+fn const_hash(g: var Gen, t: types.Ty): mir.FRef =
+  mir.FRef.Fn(g.helper("hash", t, [d(t)], mir.MTy.U64, (g, f) => {
+    let (b0, _) = g.body_for(f)
+    var b = b0
+    b.emit(mir.Stmt.Ret(mir.int_as(0, mir.MTy.U64)))
+    b
+  }))
 
 fn hash_expr(g: var Gen, t: types.Ty, v: mir.Ex): mir.Ex = match t {
   Int => mir.rt("auk_hash_int", [v], mir.MTy.U64)

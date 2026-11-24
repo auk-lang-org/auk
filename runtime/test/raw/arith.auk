@@ -25,6 +25,16 @@ fn wrap(): int {
   let l4 = -1 * f
   let l5 = 0.5 * fl
   if 7 == d && 200 < a && 251 > a && l1 == 8 && l2 == 5 && l3 == 128 && l4 == 5 && l5 == 0.75 { print("left ok") }
+  // signed MIN / -1 wraps to MIN and MIN % -1 is 0 (not LLVM's undefined behavior)
+  var m: i32 = 2147483647
+  m += 1
+  var n: i32 = 0
+  n -= 1
+  let m8: i8 = i8(int(-128))
+  let n8: i8 = i8(int(-1))
+  if m / n == m && m % n == 0 && m8 / n8 == m8 && m8 % n8 == 0 && m / 2 == -1073741824 && -7 % n == 0 && 7 / n == -7 {
+    print("min ok")
+  }
   0
 }
 

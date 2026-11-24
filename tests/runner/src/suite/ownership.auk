@@ -75,7 +75,8 @@ fn take_and_put_back_changes_in_place() uses env, fs, ffi, time {
 }
 
 /// A read of the container in between, or another `var` parameter that may be the same
-/// variable: the element is copied as before, and the results are the same.
+/// variable (as the container, or as a variable of the index): the element is copied as
+/// before, and the results are the same.
 fn take_and_put_back_falls_back_when_unsafe() uses env, fs, ffi, time {
   let (out, copies) = run_counted("unsafe", r"""
       fn two(a: var {int: [int]}, b: var {int: [int]}) {
@@ -84,7 +85,17 @@ fn take_and_put_back_falls_back_when_unsafe() uses env, fs, ffi, time {
         xs.push(bl.len())
         a[0] = xs
       }
+      fn at(k: var int, j: var int) {
+        var items = ["a" + "1", "b" + "2", "c" + "3"]
+        var g = items[k]
+        g += "!"
+        j += 1
+        items[k] = g
+        print(items)
+      }
       fn main() {
+        var x = 0
+        at(&x, &x)
         var r: {int: [int]} = {1: [1]}
         var b = r.get(1) else []
         b.push(r[1].len())
@@ -95,8 +106,8 @@ fn take_and_put_back_falls_back_when_unsafe() uses env, fs, ffi, time {
         print(al)
       }
       """, true)
-  t.eq(out, r"{1: [1, 1]}" + "\n" + r"{0: [1, 2, 2]}" + "\n", "")
-  t.eq("{copies}", "2", "copy-on-write copies")
+  t.eq(out, r"""["a1", "a1!", "c3"]""" + "\n" + r"{1: [1, 1]}" + "\n" + r"{0: [1, 2, 2]}" + "\n", "")
+  t.eq("{copies}", "3", "copy-on-write copies")
 }
 
 /// A panic between the take and the put, caught by the caller: its variable holds a valid value
@@ -174,11 +185,25 @@ fn moves_keep_every_result() uses env, fs, ffi, time {
 }
 
 /// `v = add(v, i)` where `add` copies its parameter into a variable and pushes: `v` is dead
-/// after the call, so it moves into `add`, which owns it, and the push is in place.
+/// after the call, so it moves into `add`, which owns it, and the push is in place. The same
+/// with a header (`requires`) and in a second clause.
 fn a_consumed_parameter_is_passed_owned() uses env, fs, ffi, time {
   let (out, copies) = run_counted("owned_param", r"""
       fn add(xs: [int], x: int): [int] {
         var ys = xs
+        ys.push(x)
+        ys
+      }
+      pub fn hdr(xs: [int], x: int): [int]
+        requires x >= 0
+      fn hdr(xs: [int], x: int): [int] {
+        var ys = xs
+        ys.push(x)
+        ys
+      }
+      fn two(xs: [int], 0): [int] = xs
+      fn two(zs: [int], x: int): [int] {
+        var ys = zs
         ys.push(x)
         ys
       }
@@ -187,11 +212,15 @@ fn a_consumed_parameter_is_passed_owned() uses env, fs, ffi, time {
         for i in 0..2000 { v = add(v, i) }
         let kept = v
         let w = add(kept, -1)
-        print("{v.len()} {w.len()} {kept.len()}")
+        var h: [int] = []
+        for i in 0..2000 { h = hdr(h, i) }
+        var c: [int] = []
+        for i in 1..2001 { c = two(c, i) }
+        print("{v.len()} {w.len()} {kept.len()} {h.len()} {c.len()}")
       }
       """, true)
   // one copy: `kept` is still read after it's passed
-  t.eq(out, "2000 2001 2000\n", "")
+  t.eq(out, "2000 2001 2000 2000 2000\n", "")
   t.eq("{copies}", "1", "copy-on-write copies")
 }
 

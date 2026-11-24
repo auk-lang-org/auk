@@ -787,7 +787,9 @@ fn emit_fn(lw: var Lower, fid: int, group: ast.FnGroup) {
     lw.f.tail = some(TailCx { params: tparams, label: 0 })
     lw.emit(mir.Stmt.Label(0))
   }
-  // header contracts
+  // header contracts (the header's names go out of scope after them: `sole_local` must not see
+  // them next to a clause's, bound to the same variables)
+  let before_hdr = lw.f.locals
   match hdr {
     some(h) => {
       for k, p in h.params {
@@ -797,10 +799,15 @@ fn emit_fn(lw: var Lower, fid: int, group: ast.FnGroup) {
         }
       }
       for r in h.pre { lw.requires_(r) }
+      lw.f.locals = before_hdr
     }
     none => {}
   }
-  for c in cls { lw.clause(c, pnames, ret) }
+  // likewise each clause's names end with it
+  for c in cls {
+    lw.clause(c, pnames, ret)
+    lw.f.locals = before_hdr
+  }
   let l = lw.loc(info.span)
   let msg = "no clause of `{info.name}` matches the arguments"
   lw.do_(mir.rt("auk_panic_str", [l, mir.cstr(msg)], mir.MTy.Void))
@@ -1202,9 +1209,15 @@ fn clause(lw: var Lower, c: ast.FnClause, pnames: [(mir.Ex, types.Ty, bool)], re
   let guarded = lw.guard(c.guard)
   for r in c.pre { lw.requires_(r) }
   lw.push(ScopeKind.Block)
-  // the body block's scope comes next
+  // the body block's scope comes next (an expression body's next scope may be a loop's body,
+  // which ends every iteration: only a block's)
   lw.f.main_fn = lw.is_program_main()
-  lw.f.exit_scope = if lw.f.main_fn { lw.f.scopes.len() } else { -1 }
+  let body_block = match c.body {
+    some(Block(_)) => true
+    some(Expr(e)) => e.kind is ast.ExprKind.Block(_)
+    _ => false
+  }
+  lw.f.exit_scope = if lw.f.main_fn && body_block { lw.f.scopes.len() } else { -1 }
   let v = match c.body {
     some(Expr(e)) => {
       lw.plan_moves([e])
@@ -1506,6 +1519,19 @@ fn unref(x: ast.Expr): ast.Expr = match x.kind {
   _ => x
 }
 
+/// The argument expressions after argument `k`, a `&` one as its place (which only its indexes
+/// can make impure).
+fn later_args(args: [typed.Arg], exprs: [ast.Expr], k: int): [ast.Expr] {
+  var later: [ast.Expr] = []
+  for b in args.skip(k + 1) {
+    match find_expr(exprs, b.node) {
+      some(y) => later.push(if b.by_ref { unref(y) } else { y })
+      none => {}
+    }
+  }
+  later
+}
+
 fn is_self_tail_call(lw: var Lower, e: ast.Expr): bool {
   let inst = lw.tp.instances[lw.inst]
   if inst.resolved.get(e.id) != some(typed.Target.Instance(lw.inst)) { return false }
@@ -1734,6 +1760,10 @@ fn move_out(lw: var Lower, stmts: [ast.Expr], start: int): bool {
         return false
       }
       if var_param && between.names.keys().any(n => lw.f.var_param_names.contains(n)) { return false }
+      // two `var` parameters may be the same variable: changing one may change the index
+      if inames.names.keys().any(n => lw.f.var_param_names.contains(n)) && between.changed.keys().any(n => lw.f.var_param_names.contains(n)) {
+        return false
+      }
       lw.dbg_hook(first.span, false)
       lw.push(ScopeKind.Stmt)
       let v = match fallback {
@@ -1898,8 +1928,8 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
   Call(_, _) | MethodCall(_, _, _) | Pipe(_, _, _) => lw.call(e, none, tail)
   Index(x, index) => lw.index(e, x, index)
   Slice(x, lo, hi, inclusive) => {
-    let xv = lw.expr(x)
-    let l = lw.expr(lo)
+    let xv = lw.settle(lw.expr(x), [lo, hi])
+    let l = lw.settle(lw.expr(lo), [hi])
     let h = lw.expr(hi)
     let lc = lw.loc(e.span)
     let hc = if inclusive { mir.rt("auk_add", [h.c, mir.int_(1), lc], ty_int()) } else { h.c }
@@ -1945,20 +1975,27 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
   }
   Binary(op, l, r) => lw.binary(e, op, l, r)
   Range(lo, hi, inclusive) => {
-    let l = lw.expr(lo)
+    let l = lw.settle(lw.expr(lo), [hi])
     let h = lw.expr(hi)
     let new = mir.rt("auk_arr_new", [mir.rt_global("auk_ops_int", mir.MTy.Rt(mir.Rt.ElemOps)), mir.int_(0)], d(types.list(types.Ty.Int)))
     let xs = lw.tmp(types.list(types.Ty.Int), new)
     let i = lw.decl(types.Ty.Int, l.c)
     let hv = lw.decl(types.Ty.Int, h.c)
+    // `a..=b` runs while `i != b + 1` (both wrap at the largest int, where `i <= b` would never
+    // fail), when `a <= b`; as in `for`
+    let op = if inclusive { mir.BOp.Ne } else { mir.BOp.Lt }
+    if inclusive {
+      lw.open_if(mir.bin(mir.BOp.Le, i, hv))
+      lw.set(hv, mir.bin(mir.BOp.Add, hv, mir.int_(1)))
+    }
     lw.f.b.open_loop([mir.Stmt.Set(i, mir.bin(mir.BOp.Add, i, mir.int_(1)))])
-    let op = if inclusive { mir.BOp.Le } else { mir.BOp.Lt }
     lw.open_if(mir.bin(op, i, hv).not())
     lw.emit(mir.Stmt.Break)
     lw.close()
     lw.do_(mir.rt("auk_arr_push", [xs.c.addr(), i.addr()], mir.MTy.Void))
     lw.emit(mir.Stmt.Continue)
     lw.close()
+    if inclusive { lw.close() }
     xs
   }
   Is(x, pat) => {
@@ -2153,7 +2190,7 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
     let new = mir.rt("auk_map_new", [ko, vo], d(ty))
     let m = lw.tmp(ty, new)
     for (k, v) in es {
-      let kv = lw.expr(k)
+      let kv = lw.settle(lw.expr(k), [v])
       let kc = lw.lvalue(kv, kt)
       let vv = lw.expr(v)
       let vc = lw.lvalue(vv, vt)
@@ -2294,8 +2331,8 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
       let x = exprs[0]
       match x.kind {
         Slice(xe, lo, hi, inclusive) => if !lw.has_coercions(x.id) {
-          let xv = lw.expr(xe)
-          let l = lw.expr(lo)
+          let xv = lw.settle(lw.expr(xe), [lo, hi])
+          let l = lw.settle(lw.expr(lo), [hi])
           let h = lw.expr(hi)
           let lc = lw.loc(x.span)
           let hc = if inclusive { mir.rt("auk_add", [h.c, mir.int_(1), lc], ty_int()) } else { h.c }
@@ -2307,10 +2344,11 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
     }
     _ => {}
   }
-  // the closure value is evaluated before its arguments
+  // the closure value is evaluated before its arguments (a `&` one as its place, which only
+  // its indexes can make impure)
   let callee_val = match target {
     Closure => match e.kind {
-      Call(callee, _) | Pipe(_, callee, _) => some(lw.expr(callee))
+      Call(callee, _) | Pipe(_, callee, _) => some(lw.settle(lw.expr(callee), later_args(call.args, exprs, -1)))
       _ => none
     }
     _ => none
@@ -2318,6 +2356,7 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
   let any_ref = call.args.any(a => a.by_ref)
   var first = first0
   var args: [ArgV] = []
+  var deferred: [(int, ast.Expr, {int: Val})] = []
   for k, a in call.args {
     if k == 0 && first != none {
       args.push(ArgV.Val(first!))
@@ -2330,6 +2369,16 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
     }
     if a.by_ref {
       let inner = unref(x)
+      // `h(&a[i], { a = [] ... })`: a later argument may change the container, so the element's
+      // address is taken after the arguments (its indexes are evaluated now)
+      var path: [ast.Expr] = []
+      let later = later_args(call.args, exprs, k)
+      if !(inner.kind is ast.ExprKind.Name(_)) && lw.index_path(inner, &path) && !lw.all_pure(later) {
+        let pre = lw.place_indexes(inner, later, true)
+        deferred.push((args.len(), inner, pre))
+        args.push(ArgV.Addr(mir.unit(), types.unit()))
+        continue
+      }
       let (lv, ty) = lw.place(inner)
       args.push(ArgV.Addr(lv.addr(), ty))
     } else {
@@ -2342,14 +2391,9 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
         }
       }
       var v = lw.expr_borrow_if(x, rest_pure)
-      // a later argument that may change a variable (not a `&` one: handled below)
-      if !any_ref && !rest_pure {
-        var later: [ast.Expr] = []
-        for y in exprs {
-          if call.args.skip(k + 1).any(b => b.node == y.id) { later.push(y) }
-        }
-        v = lw.settle(v, later)
-      }
+      // a later argument that may change a variable (a `&` one only through its indexes: the
+      // callee's change is handled below)
+      if !rest_pure { v = lw.settle(v, later_args(call.args, exprs, k)) }
       // a value read from a variable that a `var` argument may change during the call
       // (`f(p.name, &p)`): an owned copy, so the change can't free it under the callee
       if any_ref && !v.owned && !v.is_never() && lw.g.needs_rc(v.ty) {
@@ -2375,6 +2419,10 @@ fn call(lw: var Lower, e: ast.Expr, first0: Val?, tail: bool): Val {
       }
       args.push(ArgV.Val(v))
     }
+  }
+  for (j, inner, pre) in deferred {
+    let (lv, ty) = lw.place_in(inner, pre)
+    args[j] = ArgV.Addr(lv.addr(), ty)
   }
   let func = match call.callee {
     Fn(f, _) => some(f)
@@ -3009,7 +3057,7 @@ fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): 
       return plain(res, types.Ty.Bool)
     }
     Eq | Ne | Lt | Le | Gt | Ge => {
-      let lv = lw.expr_borrow_if(l, lw.pure_read(r))
+      let lv = lw.settle(lw.expr_borrow_if(l, lw.pure_read(r)), [r])
       let rv = lw.expr_borrow(r)
       let c = lw.compare(e, op, lv, rv)
       return lw.tmp(types.Ty.Bool, c)
@@ -3017,7 +3065,7 @@ fn binary(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: ast.Expr, r: ast.Expr): 
     _ => {}
   }
   if lw.t.calls.contains(e.id) { return lw.call(e, none, false) }
-  let lv = lw.expr_borrow_if(l, lw.pure_read(r))
+  let lv = lw.settle(lw.expr_borrow_if(l, lw.pure_read(r)), [r])
   let rv = lw.expr_borrow(r)
   if lv.is_never() || rv.is_never() { return val_never() }
   let lc = lw.loc(e.span)
@@ -3082,8 +3130,10 @@ fn compare(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: Val, r: Val): mir.Ex {
         lw.g.call(f, [a, b])
       }
       some(Extern(symbol, _)) => mir.rt(symbol, [a, b], rty)
-      some(Intrinsic(_, t2)) | some(Derived(_, t2)) => if is_eq { lw.g.eq_expr(t2, a, b) } else { lw.g.cmp_expr(t2, a, b) }
-      _ => if is_eq { lw.g.eq_expr(ty, a, b) } else { lw.g.cmp_expr(ty, a, b) }
+      some(Intrinsic(_, t2)) | some(Derived(_, t2)) => {
+        if is_eq { lw.g.eq_expr(t2, a, b) } else { return lw.ordered(op, t2, a, b) }
+      }
+      _ => if is_eq { lw.g.eq_expr(ty, a, b) } else { return lw.ordered(op, ty, a, b) }
     }
     return rel(op, raw)
   }
@@ -3107,11 +3157,66 @@ fn compare(lw: var Lower, e: ast.Expr, op: ast.BinOp, l: Val, r: Val): mir.Ex {
     }
     Never => mir.bool_(false)
     Tuple(ts) when ts.len() == 0 => mir.bool_(op == ast.BinOp.Eq || op == ast.BinOp.Le || op == ast.BinOp.Ge)
-    t => {
-      let raw = if is_eq { lw.g.eq_expr(t, a, b) } else { lw.g.cmp_expr(t, a, b) }
-      rel(op, raw)
-    }
+    t => if is_eq { rel(op, lw.g.eq_expr(t, a, b)) } else { lw.ordered(op, t, a, b) }
   }
+}
+
+/// `a op b` for `<`, `<=`, `>` or `>=` by the derived comparison of `t`. The derived `cmp` puts
+/// NaN after every float (for sorting); here, as for a bare float, a NaN that decides the
+/// comparison makes it false: `(nan, 1) > (1.0, 1)` is false.
+fn ordered(lw: var Lower, op: ast.BinOp, t: types.Ty, a: mir.Ex, b: mir.Ex): mir.Ex {
+  if !nan_inside(t) { return rel(op, lw.g.cmp_expr(t, a, b)) }
+  let r = lw.decl(types.Ty.Int, pcmp_expr(&lw.g, t, a, b))
+  let c = rel(op, r)
+  match op {
+    Lt | Le => mir.bin(mir.BOp.BitAnd, c, mir.bin(mir.BOp.Ne, r, unordered()))
+    _ => c
+  }
+}
+
+/// `pcmp_expr`'s result when a NaN decides the comparison (below every other; `ordered`
+/// excludes it from `<` and `<=`).
+fn unordered(): mir.Ex = mir.int_(-9223372036854775807 - 1)
+
+/// Does the derived comparison of `t` compare floats itself (a tuple holding one; the other
+/// types with a derived order don't hold floats, or are lists, compared by the runtime)?
+fn nan_inside(t: types.Ty): bool = match t {
+  Float => true
+  Tuple(ts) => ts.any(x => nan_inside(x))
+  _ => false
+}
+
+/// `cmp_expr`, but `unordered()` when a NaN decides the comparison.
+fn pcmp_expr(g: var mir.progen.Gen, t: types.Ty, a: mir.Ex, b: mir.Ex): mir.Ex {
+  if !nan_inside(t) { return g.cmp_expr(t, a, b) }
+  if t == types.Ty.Float {
+    let nan = mir.bin(mir.BOp.BitOr, mir.bin(mir.BOp.Ne, a, a), mir.bin(mir.BOp.Ne, b, b))
+    return mir.cond(nan, unordered(), g.cmp_expr(t, a, b))
+  }
+  let int = d(types.Ty.Int)
+  let f = g.helper("pcmp", t, [d(t), d(t)], int, (g, f) => {
+    let (body0, ps) = g.body_for(f)
+    var body = body0
+    match t {
+      Tuple(ts) => for i, et in ts {
+        let s = mir.Sel.F(i)
+        let r0 = body.decl(pcmp_expr(&g, et, g.fld(ps[0], s), g.fld(ps[1], s)))
+        // a `cmp` (a user's may return any int) as -1, 0 or 1, never `unordered()`
+        let r = if nan_inside(et) { r0 } else {
+          let neg = mir.bin(mir.BOp.Lt, r0, mir.int_(0))
+          let pos = mir.bin(mir.BOp.Gt, r0, mir.int_(0))
+          body.decl(mir.cond(neg, mir.int_(-1), mir.cond(pos, mir.int_(1), mir.int_(0))))
+        }
+        body.open_if(mir.bin(mir.BOp.Ne, r, mir.int_(0)))
+        body.emit(mir.Stmt.Ret(r))
+        body.close()
+      }
+      _ => {}
+    }
+    body.emit(mir.Stmt.Ret(mir.int_(0)))
+    body
+  })
+  g.call_ref(mir.FRef.Fn(f), [a, b], int)
 }
 
 // ---- borrowed reads ----
@@ -3214,6 +3319,14 @@ fn field_val(lw: var Lower, e: ast.Expr, b: Val, name: str): Val {
   val_never()
 }
 
+/// Is every expression in `xs` a `pure_read`?
+fn all_pure(lw: var Lower, xs: [ast.Expr]): bool {
+  for x in xs {
+    if !lw.pure_read(x) { return false }
+  }
+  true
+}
+
 /// `v`, evaluated before `later`, as a value `later` can't change: when one of them may change
 /// a variable (`pure_read` fails: an assignment, a `&` argument, a block), a borrowed `v` (a
 /// variable, read only when it's used) is copied now (retained when counted), so that
@@ -3240,7 +3353,7 @@ fn own_tmp(lw: var Lower, v: Val): Val {
 }
 
 fn index(lw: var Lower, e: ast.Expr, x: ast.Expr, i: ast.Expr): Val {
-  let xv = lw.expr_borrow_if(x, lw.pure_read(i))
+  let xv = lw.settle(lw.expr_borrow_if(x, lw.pure_read(i)), [i])
   let iv = lw.expr(i)
   lw.index_val(e, xv, iv, false)
 }
@@ -3277,7 +3390,47 @@ fn index_val(lw: var Lower, e: ast.Expr, xv: Val, iv: Val, borrow: bool): Val {
 // ---- places ----
 
 /// The place of a place expression (making containers on the path unique), and its type.
-fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) = match e.kind {
+/// Its indexes run first when one may change a variable, so the containers are read after
+/// them: `a[0][reset(&a)] = v` must not write into the `a` that `reset` freed.
+fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) {
+  let pre = lw.place_indexes(e, [], false)
+  lw.place_in(e, pre)
+}
+
+/// The indexes on the path of place `e` (outermost first), each evaluated now and settled against
+/// the ones after it and `later`, by node; empty when `e` isn't a variable's element or field, or
+/// (unless `force`) when every index is a pure read (`place_in` reads them in turn).
+fn place_indexes(lw: var Lower, e: ast.Expr, later: [ast.Expr], force: bool): {int: Val} {
+  var pre: {int: Val} = {}
+  var xs: [ast.Expr] = []
+  if !lw.index_path(e, &xs) || xs.len() == 0 { return pre }
+  if !force && lw.all_pure(xs) { return pre }
+  for i, x in xs {
+    var rest = xs.skip(i + 1)
+    for y in later { rest.push(y) }
+    pre[x.id] = lw.settle(lw.expr(x), rest)
+  }
+  pre
+}
+
+/// Push the indexes on the path of place `e` to `xs`, outermost first; false when the path
+/// doesn't start at a variable.
+fn index_path(lw: var Lower, e: ast.Expr, xs: var [ast.Expr]): bool = match e.kind {
+  Name(_) => true
+  Field(x, _) when !lw.t.names.contains(e.id) => lw.index_path(x, &xs)
+  TupleField(x, _) => lw.index_path(x, &xs)
+  Index(x, i) => match lw.ty(x.id) {
+    List(_) | Map(_, _) => {
+      let ok = lw.index_path(x, &xs)
+      xs.push(i)
+      ok
+    }
+    _ => false
+  }
+  _ => false
+}
+
+fn place_in(lw: var Lower, e: ast.Expr, pre: {int: Val}): (mir.Ex, types.Ty) = match e.kind {
   Name(_) => {
     match lw.t.names.get(e.id) {
       some(Local(l)) => match lw.f.locals.get(l) {
@@ -3301,11 +3454,11 @@ fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) = match e.kind {
       }
       _ => {}
     }
-    let (b, bt) = lw.place(x)
+    let (b, bt) = lw.place_in(x, pre)
     lw.place_field(e, b, bt, name.name)
   }
   TupleField(x, index) => {
-    let (b, bt) = lw.place(x)
+    let (b, bt) = lw.place_in(x, pre)
     let ft = match bt {
       Tuple(ts) => ts.get(index) else types.unit()
       _ => lw.ty(e.id)
@@ -3313,11 +3466,11 @@ fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) = match e.kind {
     (b.field(mir.Sel.F(index), d(ft)), ft)
   }
   Index(x, index) => {
-    let (b, bt) = lw.place(x)
+    let (b, bt) = lw.place_in(x, pre)
     let lc = lw.loc(e.span)
     match bt {
       List(et) => {
-        let iv = lw.expr(index)
+        let iv = lw.pre_or(pre, index)
         let ic = lw.val_as(iv, types.Ty.Int)
         let i = lw.decl(types.Ty.Int, ic)
         lw.do_(mir.rt("auk_arr_make_unique", [b.addr()], mir.void_ptr()))
@@ -3326,7 +3479,7 @@ fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) = match e.kind {
         (p.deref(d(et)), et)
       }
       Map(kt, vt) => {
-        let kv = lw.expr(index)
+        let kv = lw.pre_or(pre, index)
         let k = lw.lvalue(kv, kt)
         lw.do_(mir.rt("auk_map_make_unique", [b.addr()], mir.void_ptr()))
         let p0 = mir.rt("auk_map_at", [b, k.addr().cast(mir.void_ptr()), lc], mir.void_ptr()).cast(mir.ptr(d(vt)))
@@ -3339,6 +3492,12 @@ fn place(lw: var Lower, e: ast.Expr): (mir.Ex, types.Ty) = match e.kind {
   MethodCall(_, name, _) when name.name == "at" && lw.t.calls.contains(e.id) && mir.lower.lowlevel.is_raw_call(&lw, e.id) =>
     mir.lower.lowlevel.at_place(&lw, e)
   _ => lw.place_tmp(e)
+}
+
+/// Index `x`, already evaluated by `place_indexes` or evaluated now.
+fn pre_or(lw: var Lower, pre: {int: Val}, x: ast.Expr): Val = match pre.get(x.id) {
+  some(v) => v
+  none => lw.expr(x)
 }
 
 /// The place of field `name` of the struct place `b` (of type `bt`), for writing.
@@ -3397,17 +3556,18 @@ fn assign_to(lw: var Lower, target: ast.Expr, v: Val) {
     }
     // `m[k] = v` inserts
     Index(x, index) => {
-      let (b, bt) = lw.place(x)
+      let pre = lw.place_indexes(target, [], false)
+      let (b, bt) = lw.place_in(x, pre)
       match bt {
         Map(kt, vt) => {
-          let kv = lw.expr(index)
+          let kv = lw.pre_or(pre, index)
           let k = lw.lvalue(kv, kt)
           let vc = lw.lvalue(v, vt)
           lw.do_(mir.rt("auk_map_set", [b.addr(), k.addr().cast(mir.void_ptr()), vc.addr().cast(mir.void_ptr())], mir.MTy.Void))
           return
         }
         List(et) => {
-          let iv = lw.expr(index)
+          let iv = lw.pre_or(pre, index)
           let vc = lw.lvalue(v, et)
           let lc = lw.loc(target.span)
           lw.do_(mir.rt("auk_arr_set", [b.addr(), iv.c, vc.addr().cast(mir.void_ptr()), lc], mir.MTy.Void))
@@ -3481,9 +3641,32 @@ fn assign(lw: var Lower, e: ast.Expr, op: ast.BinOp?, target: ast.Expr, value: a
     }
   }
   if op != none && lw.t.calls.contains(e.id) {
-    // a user operator: target = op(target, value)
-    let v = lw.call(e, none, false)
+    // a user operator: target = op(target, value), evaluated as a built-in `op=` is: the value,
+    // then the target's indexes (once), and the target read from its place
+    let target_fn = lw.tp.instances[lw.inst].resolved.get(e.id)
+    let call = lw.t.calls.get(e.id)
+    if target_fn == none || call == none || lw.t.fails.contains(e.id) {
+      let v = lw.call(e, none, false)
+      let (lv, ty) = lw.place(target)
+      let o = lw.own_as(v, ty)
+      let old = lw.decl(ty, lv)
+      lw.set(lv, o)
+      match lw.g.release(ty, old) {
+        some(r) => lw.emit(r)
+        none => {}
+      }
+      return
+    }
+    var rv = lw.expr(value)
+    if rv.is_never() { return }
+    rv = lw.settle(rv, [target])
     let (lv, ty) = lw.place(target)
+    let func = match call!.callee {
+      Fn(f, _) => some(f)
+      _ => none
+    }
+    let v = lw.call_target(target_fn!, func, [ArgV.Val(plain(lv, ty)), ArgV.Val(rv)], ty, lw.loc(e.span), none)
+    if v.is_never() { return }
     let o = lw.own_as(v, ty)
     let old = lw.decl(ty, lv)
     lw.set(lv, o)
@@ -3493,8 +3676,11 @@ fn assign(lw: var Lower, e: ast.Expr, op: ast.BinOp?, target: ast.Expr, value: a
     }
     return
   }
-  let v = lw.expr(value)
+  // the value is read before the target's indexes run (`a[{ y = 5; 0 }] = y` stores the old y)
+  var v = lw.expr(value)
   if v.is_never() { return }
+  // (a tuple of places: before any of theirs)
+  v = lw.settle(v, tuple_targets(target))
   match op {
     none => lw.assign_to(target, v)
     some(op) => {
@@ -3527,6 +3713,18 @@ fn assign(lw: var Lower, e: ast.Expr, op: ast.BinOp?, target: ast.Expr, value: a
       }
     }
   }
+}
+
+/// The places a (possibly nested) tuple target assigns to; `[target]` for a single place.
+fn tuple_targets(target: ast.Expr): [ast.Expr] = match target.kind {
+  Tuple(xs) => {
+    var out: [ast.Expr] = []
+    for x in xs {
+      for y in tuple_targets(x) { out.push(y) }
+    }
+    out
+  }
+  _ => [target]
 }
 
 /// When `value` is `target + a + b + ...` (built-in `+` on a `str` or a list, `target` a local
@@ -4196,13 +4394,22 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
   // callee that rebuilds it finds it unique too
   var all: [ast.Expr] = []
   for x in xs { visit.visit_expr(x, &all) }
+  // expressions inside a loop may run more than once: a mention there is never the only read
+  var looped: {int: bool} = {}
+  for y in all {
+    if (y.kind is ast.ExprKind.Loop(_)) || (y.kind is ast.ExprKind.While(_, _)) || (y.kind is ast.ExprKind.For(_, _, _, _)) {
+      var inner: [ast.Expr] = []
+      visit.visit_expr(y, &inner)
+      for z in inner { looped[z.id] = true }
+    }
+  }
   for k, (ft, boxed) in layout {
     if !boxed || keeps[k] { continue }
     let bl = bound[k] else continue
     var n = 0
     for y in all {
       match lw.t.names.get(y.id) {
-        some(Local(l)) => if l == bl && (y.kind is ast.ExprKind.Name(_)) { n += 1 }
+        some(Local(l)) => if l == bl && (y.kind is ast.ExprKind.Name(_)) { n += if looped.contains(y.id) { 2 } else { 1 } }
         _ => {}
       }
     }
@@ -4226,7 +4433,17 @@ fn reuse_arm(lw: var Lower, pat: ast.Pat, body: ast.Expr, s: mir.Ex, st: types.T
     }
     let ft = layout[k].0
     let o = lw.own_as(v, ft)
-    vals.push(some(lw.decl(ft, o)))
+    let nv = lw.decl(ft, o)
+    // released if a later argument leaves early (`?`, `return`, `break`; a panic caught by
+    // `catch` leaks it, as it does every frame's locals it unwinds)
+    lw.register(nv, ft)
+    vals.push(some(nv))
+  }
+  for v in vals {
+    match v {
+      some(nv) => lw.unregister(nv)
+      none => {}
+    }
   }
   // the conditional moves not taken lapse here (another arm binds the same places)
   lw.f.movable = lw.f.movable.filter(m => m.3 == none)
@@ -4322,21 +4539,28 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
         Range(lo, hi, _) => (lo, hi)
         _ => return
       }
-      let l = lw.expr(lo)
+      let l = lw.settle(lw.expr(lo), [hi])
       let h = lw.expr(hi)
       let lc = lw.val_as(l, types.Ty.Int)
       let hc = lw.val_as(h, types.Ty.Int)
       let hv = lw.decl(types.Ty.Int, hc)
       let i = lw.decl(types.Ty.Int, lc)
-      let op = if inclusive { mir.BOp.Le } else { mir.BOp.Lt }
+      // `a..=b` runs while `i != b + 1` (both wrap at the largest int, where `i <= b` would
+      // never fail), when `a <= b`
+      let op = if inclusive { mir.BOp.Ne } else { mir.BOp.Lt }
+      if inclusive {
+        lw.open_if(mir.bin(mir.BOp.Le, i, hv))
+        lw.set(hv, mir.bin(mir.BOp.Add, hv, mir.int_(1)))
+      }
       let blocked = lw.short_body(body)
-      let stop = lw.counted_open(e.span, i, hv, op, inclusive, blocked)
+      let stop = lw.counted_open(e.span, i, hv, op, blocked)
       lw.push(ScopeKind.Block)
       let depth = lw.f.scopes.len() - 1
       lw.bind_top(pat, i, types.Ty.Int)
       lw.loop_body(depth, body)
       lw.pop()
       lw.counted_close(i, stop, op)
+      if inclusive { lw.close() }
     }
     List => {
       let v = lw.expr(iter)
@@ -4356,7 +4580,7 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
       lw.close()
       let k = lw.decl(types.Ty.Int, mir.int_(0))
       let blocked = lw.short_body(body)
-      let stop = lw.counted_open(e.span, k, n, mir.BOp.Lt, false, blocked)
+      let stop = lw.counted_open(e.span, k, n, mir.BOp.Lt, blocked)
       lw.push(ScopeKind.Block)
       let depth = lw.f.scopes.len() - 1
       match index {
@@ -4440,8 +4664,9 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
 /// Iterations of a blocked loop between cancellation checks.
 let LOOP_BLOCK = 1024
 
-/// Opens a counted loop over `i` while `i op end` (`op` is `Lt`, or `Le` when `inclusive`),
-/// stepping by 1. Returns the bound of the inner loop when it is `blocked` (else none).
+/// Opens a counted loop over `i` while `i op end` (`op` is `Lt`, or `Ne` for an inclusive range,
+/// whose `end` is one past its last value), stepping by 1. Returns the bound of the inner loop
+/// when it is `blocked` (else none).
 /// `blocked`: the loop runs as blocks of up to LOOP_BLOCK iterations, with the cancellation check
 /// once per block and an inner loop free of it, which LLVM can unroll and vectorize. Only for
 /// bodies that can't run long (`short_body`), so a cancel still lands within microseconds.
@@ -4451,7 +4676,6 @@ fn counted_open(
   i: mir.Ex,
   end: mir.Ex,
   op: mir.BOp,
-  inclusive: bool,
   blocked: bool,
 ): mir.Ex? {
   if !blocked {
@@ -4471,7 +4695,7 @@ fn counted_open(
   // the true distance is over 2^63, far past a block, and `i + LOOP_BLOCK` is then below `end`
   let stop = lw.decl(types.Ty.Int, end)
   let room = lw.decl(types.Ty.Int, mir.bin(mir.BOp.Sub, end, i))
-  let last = if inclusive { LOOP_BLOCK - 1 } else { LOOP_BLOCK }
+  let last = LOOP_BLOCK
   let near = mir.bin(mir.BOp.BitAnd, mir.bin(mir.BOp.Ge, room, mir.int_(0)), mir.bin(mir.BOp.Le, room, mir.int_(last)))
   lw.open_if(near.not())
   lw.set(stop, mir.bin(mir.BOp.Add, i, mir.int_(last)))
@@ -4501,7 +4725,9 @@ fn counted_close(lw: var Lower, i: mir.Ex, stop: mir.Ex?, op: mir.BOp) {
 
 /// A loop body that can't run long: it calls nothing but the runtime's C functions, intrinsics
 /// and variant constructors (no Auk function, closure, shape method or user C function, any of
-/// which may recurse or block). Its own loops don't count: they check for cancellation.
+/// which may recurse or block), and none of those, no operator, no map lookup or literal and no
+/// interpolation reaches a user `eq`, `cmp`, `hash` or `show` (or a closure). Its own loops
+/// don't count: they check for cancellation.
 fn short_body(lw: var Lower, body: ast.Block): bool {
   var es: [ast.Expr] = []
   for s in body.stmts { visit.visit_expr(s, &es) }
@@ -4510,22 +4736,115 @@ fn short_body(lw: var Lower, body: ast.Block): bool {
       Call(_, _) | MethodCall(_, _, _) | Pipe(_, _, _) | OptChain(_, _, some(_)) =>
         if !lw.short_call(x.id) { return false }
       Await(_) | AwaitAny(_) => return false
-      _ => {}
+      Interp(parts) => for p in parts {
+        match p {
+          Expr(y, _) => if lw.user_shaped(lw.ty(y.id)) { return false }
+          Lit(_) => {}
+        }
+      }
+      // `m[k]` (read or written) hashes and compares the key; so does a map literal
+      Index(m, _) => match lw.ty(m.id) {
+        Map(k, _) => if lw.user_shaped(k) { return false }
+        _ => {}
+      }
+      Map(_) => match lw.ty(x.id) {
+        Map(k, _) => if lw.user_shaped(k) { return false }
+        _ => {}
+      }
+      // an operator on a user type (`==`, `<`, `+`) is a call
+      _ => if lw.t.calls.contains(x.id) && !lw.short_call(x.id) { return false }
     }
   }
   true
 }
 
-fn short_call(lw: var Lower, id: int): bool = match lw.t.calls.get(id) {
-  some(c) => match c.callee {
+/// A call to a runtime C function or an intrinsic that can't reach user code (`reaches_user`),
+/// a variant constructor, or one of those or a built-in shape's derived method (`==` on a
+/// struct) none of whose arguments brings user code along (`user_shaped`: a closure, a user
+/// `eq`, `cmp`, `hash` or `show` the runtime or the derived method may call).
+fn short_call(lw: var Lower, id: int): bool {
+  let c = lw.t.calls.get(id) else return false
+  match c.callee {
     Fn(f, _) => match lw.tp.fns[f].kind {
-      Extern(_, _, _) | Intrinsic(_, _) => true
-      _ => false
+      Extern(sym, _, _) => if !reaches_user(sym) { return true }
+      Intrinsic(which, _) => match which {
+        Show | Eq | Cmp | ToValue | FromValue => {}
+        _ => return true
+      }
+      _ => return false
     }
-    Variant(_) => true
+    Variant(_) => return true
+    Shape(sh, _, _) => if lw.tp.defs.shapes[sh].builtin == none { return false }
+    _ => return false
+  }
+  for a in c.args {
+    if lw.user_shaped(lw.ty(a.node)) { return false }
+  }
+  true
+}
+
+/// May runtime function `sym` call an element's `eq`, `cmp`, `hash` or `show` (through its
+/// `AukElemOps`)? Sorting, joining, searching and keyed map operations do; `len`, `push`,
+/// `take` and the like only copy, retain and release.
+fn reaches_user(sym: str): bool {
+  if sym.starts_with("auk_map_") {
+    return !(sym == "auk_map_len" || sym == "auk_map_keys" || sym == "auk_map_values")
+  }
+  for w in ["sort", "join", "show", "eq", "cmp", "hash", "contains", "find", "index", "uniq", "dedup", "min", "max"] {
+    if sym.contains(w) { return true }
+  }
+  false
+}
+
+/// Does comparing or showing a `t` run user code: a user `eq`, `cmp` or `show` on it or on a
+/// value inside it, or is it (or does it hold) a closure?
+fn user_shaped(lw: var Lower, t: types.Ty): bool {
+  var seen: {types.Ty: bool} = {}
+  lw.user_shaped_in(t, &seen)
+}
+
+fn user_shaped_in(lw: var Lower, t: types.Ty, seen: var {types.Ty: bool}): bool {
+  if seen.contains(t) { return false }
+  seen[t] = true
+  for b in [types.Builtin.Eq, types.Builtin.Ord, types.Builtin.Show] {
+    match lw.tp.shape_impls.get((b, t)) {
+      some(Instance(_)) => return true
+      _ => {}
+    }
+  }
+  match t {
+    // a closure; an `any S` compares and shows through its vtable (a user's methods)
+    Fn(_, _) | Any(_) => true
+    List(x) | Opt(x) | Mut(x) => lw.user_shaped_in(x, &seen)
+    Map(k, v) | Res(k, v) => lw.user_shaped_in(k, &seen) || lw.user_shaped_in(v, &seen)
+    Tuple(ts) => {
+      for x in ts {
+        if lw.user_shaped_in(x, &seen) { return true }
+      }
+      false
+    }
+    Named(d, args) => {
+      let s = types.subst_of(lw.tp.defs, d, args)
+      match lw.tp.defs.types[d].kind {
+        Struct(fields) => {
+          for f in fields {
+            if lw.user_shaped_in(types.subst(f.ty, s), &seen) { return true }
+          }
+          false
+        }
+        Enum(variants) => {
+          for v in variants {
+            for f in v.fields {
+              if lw.user_shaped_in(types.subst(f.1, s), &seen) { return true }
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    }
     _ => false
   }
-  none => false
 }
 
 fn loop_body(lw: var Lower, depth: int, body: ast.Block) {
@@ -4706,7 +5025,8 @@ fn assert_(lw: var Lower, x: ast.Expr) {
   let text = mir.cstr(lw.g.span_text(lw.m, x.span))
   match x.kind {
     Binary(op, lhs, rhs) => if is_cmp_op(op) {
-      let l = lw.expr(lhs)
+      // `l` is read before `rhs` runs, as in `binary`
+      let l = lw.settle(lw.expr(lhs), [rhs])
       let r = lw.expr(rhs)
       let c = lw.compare(x, op, l, r)
       let cv = lw.decl(types.Ty.Bool, c)

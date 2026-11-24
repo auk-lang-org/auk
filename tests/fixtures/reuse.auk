@@ -33,6 +33,35 @@ fn shout(xs: List): List = match xs {
   Cons(h, t) => Cons(h + "!", shout(t))
 }
 
+fn keep(xs: List): List = xs
+
+/// The binding `t` is read in a loop inside an argument: not moved out of its box.
+fn again(xs: List): List = match xs {
+  Nil => Nil
+  Cons(h, t) => Cons(h, {
+    var acc = Nil
+    for _ in 0..3 { acc = keep(t) }
+    acc
+  })
+}
+
+fn check(ok: bool): int! {
+  if ok { return 1 }
+  fail("no")
+}
+
+/// An argument leaves early (`?`): the fields evaluated before it are released.
+fn early(t: Tree, ok: bool): Tree! {
+  let u = match t {
+    Leaf => Leaf
+    Node(l, x, r) => Node(r, x, {
+      let _ = check(ok)?
+      l
+    })
+  }
+  u
+}
+
 fn items(t: Tree): [int] = match t {
   Leaf => []
   Node(l, v, r) => items(l) + [v] + items(r)
@@ -77,4 +106,7 @@ fn main() {
   print(show(xs))
   print(show(ys))
   print(show(shout(shout(Cons("p", Nil)))))
+  print(show(again(Cons("a", Cons("b", Cons("c", Nil))))))
+  print(early(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)), true))
+  print(early(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)), false) is err(_))
 }

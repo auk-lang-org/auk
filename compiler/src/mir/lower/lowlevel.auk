@@ -35,7 +35,7 @@ pub fn fixed_lit(l: ast.Lit, neg: bool, ty: types.Ty): mir.lower.Val = match l {
   _ => mir.lower.plain(mir.zero(d(ty)), ty)
 }
 
-/// `a op b` on a fixed-width type: integers wrap, division by zero traps.
+/// `a op b` on a fixed-width type: integers wrap (`MIN / -1` too), division by zero traps.
 pub fn fixed_bin(lw: var mir.lower.Lower, op: ast.BinOp, a: mir.Ex, b: mir.Ex, ty: types.Ty): mir.Ex {
   let float = ty == types.Ty.Fixed(types.Fx.F32)
   let bop = match op {
@@ -55,7 +55,19 @@ pub fn fixed_bin(lw: var mir.lower.Lower, op: ast.BinOp, a: mir.Ex, b: mir.Ex, t
     lw.open_if(mir.bin(mir.BOp.Eq, bv, mir.zero(d(ty))))
     lw.emit(mir.Stmt.Unreachable)
     lw.close()
-    return mir.ex(mir.K.Bin(bop, a, bv), d(ty))
+    let signed = match ty {
+      Fixed(k) => types.fx_signed(k)
+      _ => false
+    }
+    if !signed { return mir.ex(mir.K.Bin(bop, a, bv), d(ty)) }
+    // `MIN / -1` and `MIN % -1` are undefined in LLVM: they wrap (to MIN and 0) instead.
+    // The division runs with a divisor of 1 then, and the result is chosen afterwards.
+    let av = if mir.is_simple(a) { a } else { lw.bdecl(a) }
+    let neg1 = lw.bdecl(mir.bin(mir.BOp.Eq, bv, mir.int_as(-1, d(ty))))
+    let safe = lw.bdecl(mir.cond(neg1, mir.int_as(1, d(ty)), bv))
+    let q = lw.bdecl(mir.ex(mir.K.Bin(bop, av, safe), d(ty)))
+    let alt = if bop == mir.BOp.Div { mir.ex(mir.K.Bin(mir.BOp.Sub, mir.zero(d(ty)), av), d(ty)) } else { mir.zero(d(ty)) }
+    return mir.cond(neg1, alt, q)
   }
   mir.ex(mir.K.Bin(bop, a, b), d(ty))
 }

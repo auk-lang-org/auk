@@ -442,6 +442,26 @@ pub export fn auk_map_eq(a: raw.Ptr<abi.Map>, b: raw.Ptr<abi.Map>): bool uses ra
   true
 }
 
+/// A hash agreeing with auk_map_eq: independent of insertion order (a sum over the entries of
+/// each one's key and value hashes, mixed), so equal maps built in different orders hash alike.
+/// A value type without a hash contributes its keys alone.
+pub noinline export fn auk_map_hash(m: raw.Ptr<abi.Map>): u64 uses raw, ffi {
+  var h: u64 = rc.auk_hash_int(auk_map_len(m))
+  if m.is_null() {
+    return h
+  }
+  let vhash = m.vops.hash
+  var e: i64 = 0
+  while e < m.n {
+    if !m.dead.at(e) {
+      let vh: u64 = if vhash.is_null() { 0 } else { vhash(raw.cast(abi.map_val(m, e))) }
+      h += rc.auk_hash_combine(m.hashes.at(e), vh)
+    }
+    e += 1
+  }
+  h
+}
+
 pub export fn auk_map_show(m: raw.Ptr<abi.Map>): raw.Ptr<abi.Str> uses raw, ffi {
   var b = abi.StrBuf {}
   let pb = raw.addr_of(&b)

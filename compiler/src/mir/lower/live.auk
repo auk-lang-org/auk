@@ -150,9 +150,21 @@ fn bound(lv: var Live, p: ast.Pat, out: var [int]) {
       some(ps) => for q in ps { lv.bound(q, &out) }
       none => {}
     }
-    Struct(_, fs, _) => for f in fs {
-      match f.pat {
-        some(q) => lv.bound(q, &out)
+    Struct(_, fs, _) => {
+      for f in fs {
+        match f.pat {
+          some(q) => lv.bound(q, &out)
+          none => {}
+        }
+      }
+      // shorthand fields (`P { name, .. }`) bind locals of their own
+      match lv.t.struct_pats.get(p.id) {
+        some(sp) => for (_, l) in sp.fields {
+          match l {
+            some(l) => out.push(l)
+            none => {}
+          }
+        }
         none => {}
       }
     }

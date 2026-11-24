@@ -312,6 +312,8 @@ AUK_API _Noreturn void auk_panic_str(const char *loc, const char *msg);
 AUK_API _Noreturn void auk_panic_overflow(const char *loc, const char *op);
 AUK_API _Noreturn void auk_panic_div_zero(const char *loc);
 AUK_API _Noreturn void auk_unwrap_none(const char *loc);
+/* A constant read while it is being computed: panics at `<file>:<line>:<col>`. */
+AUK_API _Noreturn void auk_const_cycle(const char *file, int64_t line, int64_t col, const char *name);
 AUK_API _Noreturn void auk_unwrap_err(const char *loc, AukErr *e);
 
 AUK_API int64_t auk_add(int64_t a, int64_t b, const char *loc);
@@ -690,6 +692,7 @@ AUK_API bool auk_map_next(const AukMap *m, int64_t *it, void **k, void **v);
 AUK_API AukArr *auk_map_keys(const AukMap *m);
 AUK_API AukArr *auk_map_values(const AukMap *m);
 AUK_API bool auk_map_eq(const AukMap *a, const AukMap *b);
+AUK_API uint64_t auk_map_hash(const AukMap *m);
 AUK_API AukStr *auk_map_show(const AukMap *m);
 
 /* ---- task.c: tasks ------------------------------------------------------------------------ */
