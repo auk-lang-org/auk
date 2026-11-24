@@ -61,7 +61,6 @@ raw struct Heap {
 /// A reference count no release can bring to zero while a heap is swept.
 raw let DYING: i64 = 9223372036854775807 / 4
 
-raw thread var cur_heap: raw.Ptr<Heap> = raw.null()
 
 // ---- the small-block pool --------------------------------------------------------------------
 //
@@ -83,8 +82,11 @@ raw struct FreeBlock {
   next: raw.Ptr<FreeBlock>,
 }
 
-/// One thread's pool.
+/// One thread's pool, and its current heap: one thread-local, so an allocation looks up one
+/// (on macOS each lookup of a thread-local is a call to `_tlv_get_addr`).
 raw struct Pool {
+  /// where this thread's objects go: a task's heap, or null (the process's, untracked)
+  heap: raw.Ptr<Heap>,
   free: [raw.Ptr<FreeBlock>; 33],
   /// the rest of the current chunk
   bump: raw.Ptr<u8>,
@@ -322,7 +324,7 @@ fn ledger_entry(l: raw.Ptr<Ledger>, key: usize): raw.Ptr<i64> uses raw, ffi {
 }
 
 pub export fn auk__note_handle(p: raw.Ptr<()>, delta: i64) uses raw, ffi {
-  let h = cur_heap
+  let h = raw.addr_of(&pool).heap
   if h.is_null() {
     return
   }
@@ -342,11 +344,12 @@ export fn auk__heap_new(): raw.Ptr<Heap> uses raw, ffi {
   h
 }
 
-export fn auk__heap_current(): raw.Ptr<Heap> = cur_heap
+export fn auk__heap_current(): raw.Ptr<Heap> uses raw = raw.addr_of(&pool).heap
 
-pub export fn auk__heap_switch(h: raw.Ptr<Heap>): raw.Ptr<Heap> {
-  let old = cur_heap
-  cur_heap = h
+pub export fn auk__heap_switch(h: raw.Ptr<Heap>): raw.Ptr<Heap> uses raw {
+  let p = raw.addr_of(&pool)
+  let old = p.heap
+  p.heap = h
   old
 }
 
@@ -367,7 +370,7 @@ pub export fn auk__heap_alloc_nz(size: usize, kind: u32): raw.Ptr<abi.Header> us
 
 fn alloc_in(size: usize, kind: u32, zero: bool): raw.Ptr<abi.Header> uses raw, ffi {
   let handle = abi.is_handle(kind)
-  let hp: raw.Ptr<Heap> = if handle { raw.null() } else { cur_heap }
+  let hp: raw.Ptr<Heap> = if handle { raw.null() } else { raw.addr_of(&pool).heap }
   var c: i64 = 0
   if hp.is_null() {
     let h: raw.Ptr<abi.Header> = raw.cast(block_alloc(size, raw.addr_of(&c), zero || handle))

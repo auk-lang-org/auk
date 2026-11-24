@@ -96,7 +96,17 @@ pub export fn auk__arr_free(a: raw.Ptr<abi.Arr>) uses raw, ffi {
     rc.release(raw.cast(a.base))
   } else {
     let release = a.ops.release
-    if !release.is_null() {
+    let ptr_release: raw.Fn<(raw.Ptr<()>) => ()> = raw.fn_of(rc.auk__ptr_release)
+    if raw.cast<raw.Ptr<()>>(release).int() == raw.cast<raw.Ptr<()>>(ptr_release).int() {
+      // elements that are one object pointer each (strings, lists, maps): released inline,
+      // not through a call per element
+      let ps: raw.Ptr<raw.Ptr<()>> = raw.cast(a.data)
+      var i: i64 = 0
+      while i < a.len {
+        rc.release(ps.at(i))
+        i += 1
+      }
+    } else if !release.is_null() {
       var i: i64 = 0
       while i < a.len {
         release(raw.cast(elem(a, i)))

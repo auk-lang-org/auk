@@ -451,8 +451,10 @@ raw struct Cursor {
 
 raw thread var cursor: Cursor = Cursor {}
 
-/// Forget the cursor if it is in s (s is going away or moving).
-pub fn forget_cursor(s: raw.Ptr<abi.Str>) uses raw {
+/// Forget the cursor if it is in s (s is going away or moving). Out of line: only non-ASCII
+/// strings call it, and inlined, LLVM hoisted its thread-local lookup above the `is_ascii`
+/// test, so every string's free paid for it.
+pub noinline export fn auk__str_forget_cursor(s: raw.Ptr<abi.Str>) uses raw {
   let cur = raw.addr_of(&cursor)
   if cur.s == s { cur.s = raw.null() }
 }
@@ -625,7 +627,7 @@ pub export fn auk_str_append(ps: raw.Ptr<raw.Ptr<abi.Str>>, b0: raw.Ptr<abi.Str>
     var ne: u32 = 6
     while (usize(1) << usize(ne)) < need { ne += 1 }
     let self = a == b
-    if !a.is_ascii { forget_cursor(a) }
+    if !a.is_ascii { auk__str_forget_cursor(a) }
     a = raw.cast(auk__heap_resize(raw.field_addr(a, .h), usize(1) << usize(ne)))
     a.h.flags = (a.h.flags & ~(u32(63) << CAP_SHIFT)) | (ne << CAP_SHIFT)
     if self { b = a }
@@ -706,7 +708,7 @@ pub inline export fn auk_str_cmp(a: raw.Ptr<abi.Str>, b: raw.Ptr<abi.Str>): i32 
 pub inline export fn auk_str_hash(s: raw.Ptr<abi.Str>): u64 uses raw, ffi = auk_hash_bytes(sdata(s), usize(slen(s)))
 
 pub export fn auk__str_free(s: raw.Ptr<abi.Str>) uses raw, ffi {
-  if !s.is_ascii { forget_cursor(s) }
+  if !s.is_ascii { auk__str_forget_cursor(s) }
   rc.auk__free_obj(raw.cast(s))
 }
 
