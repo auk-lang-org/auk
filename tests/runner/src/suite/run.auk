@@ -1208,8 +1208,13 @@ fn appending_to_owned_lists() uses env, fs, ffi, time {
         let s = ["x"]
         let t = s + ["y"] + s
         print("{s} {t}")
+        var q = [1]
+        let r = q
+        q += [2, q.len()]
+        q = q + [4]
+        print("{q} {r}")
       }
-      """, "[1, 2] [1, 2] [1, 2, 3] [1, 2, 1, 2, 3] [1, 2, 1, 2, 3, 9, 10] [1, 2, 2, 3]\n[1, 2, 1, 3, 1, 2, 1] 1023\n[\"x\"] [\"x\", \"y\", \"x\"]\n")
+      """, "[1, 2] [1, 2] [1, 2, 3] [1, 2, 1, 2, 3] [1, 2, 1, 2, 3, 9, 10] [1, 2, 2, 3]\n[1, 2, 1, 3, 1, 2, 1] 1023\n[\"x\"] [\"x\", \"y\", \"x\"]\n[1, 2, 1, 4] [1]\n")
 }
 
 /// `sort` of tuples of ints takes the runtime's radix sort (`auk_arr_sorted_ints`): the same

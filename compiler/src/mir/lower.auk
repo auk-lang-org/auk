@@ -3934,6 +3934,23 @@ fn assign(lw: var Lower, e: ast.Expr, op: ast.BinOp?, target: ast.Expr, value: a
     }
     return
   }
+  // `xs += [a, b]` (and `xs = xs + [a, b]`): the elements pushed onto xs, no list built for them
+  if op == some(ast.BinOp.Add) {
+    match (lw.ty(value.id), value.kind) {
+      (List(et), List(xs)) => if xs.len() > 0 {
+        var parts: [Val] = []
+        for i, x in xs {
+          let p = lw.settle(lw.expr(x), xs.skip(i + 1))
+          if p.is_never() { return }
+          parts.push(p)
+        }
+        let (lv, _) = lw.place(target)
+        lw.push_parts(lv, parts, et)
+        return
+      }
+      _ => {}
+    }
+  }
   // the value is read before the target's indexes run (`a[{ y = 5; 0 }] = y` stores the old y)
   var v = lw.expr(value)
   if v.is_never() { return }
