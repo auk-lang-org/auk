@@ -141,6 +141,11 @@ pub export fn auk__arr_free(a: raw.Ptr<abi.Arr>) uses raw, ffi {
   rc.auk__free_obj(raw.cast(a))
 }
 
+/// The panic of an index out of range (`[a, b, c][i]` picked without building the list).
+export fn auk_arr_oob(loc: raw.Ptr<u8>, i: i64, len: i64) uses raw, ffi {
+  oob(loc, i, len)
+}
+
 fn oob(loc: raw.Ptr<u8>, i: i64, len: i64) uses raw, ffi {
   var b = abi.StrBuf {}
   let pb = raw.addr_of(&b)

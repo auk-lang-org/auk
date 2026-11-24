@@ -3571,7 +3571,50 @@ fn own_tmp(lw: var Lower, v: Val): Val {
   lw.adopt(ty, o)
 }
 
+/// An expression whose evaluation has no effect but its value (it can't panic either): a
+/// literal, a name, a string `+` of such.
+fn pure_elem(lw: var Lower, e: ast.Expr): bool = match e.kind {
+  Lit(_) | Name(_) => true
+  Binary(Add, l, r) => !lw.t.calls.contains(e.id) && (lw.ty(e.id) is types.Ty.Str) && lw.pure_elem(l) && lw.pure_elem(r)
+  _ => false
+}
+
+/// `[a, b, c][i]` of pure elements: only element i is evaluated, and no list is built (after
+/// the same bounds check as indexing the list).
+fn pick(lw: var Lower, e: ast.Expr, xs: [ast.Expr], i: ast.Expr): Val {
+  let ty = lw.ty(e.id)
+  let iv = lw.expr(i)
+  if iv.is_never() { return val_never() }
+  let ix = lw.decl(types.Ty.Int, lw.val_as(iv, types.Ty.Int))
+  let n = xs.len()
+  let out = mir.bin(mir.BOp.BitOr, mir.bin(mir.BOp.Lt, ix, mir.int_(0)), mir.bin(mir.BOp.Ge, ix, mir.int_(n)))
+  lw.open_if(out)
+  lw.do_(mir.rt("auk_arr_oob", [lw.loc(e.span), ix, mir.int_(n)], mir.MTy.Void))
+  lw.emit(mir.Stmt.Unreachable)
+  lw.close()
+  let r = lw.decl(ty, lw.g.zero(ty))
+  for k, x in xs {
+    if k < n - 1 { lw.open_if(mir.bin(mir.BOp.Eq, ix, mir.int_(k))) }
+    lw.push(ScopeKind.Block)
+    let v = lw.expr(x)
+    lw.set(r, lw.own_as(v, ty))
+    lw.pop()
+    if k < n - 1 { lw.else_() }
+  }
+  for _ in 0..n - 1 { lw.close() }
+  lw.register(r, ty)
+  Val { c: r, ty, owned: true }
+}
+
 fn index(lw: var Lower, e: ast.Expr, x: ast.Expr, i: ast.Expr): Val {
+  match x.kind {
+    List(xs) => if xs.len() >= 2 && (lw.ty(i.id) is types.Ty.Int) {
+      var pure = true
+      for y in xs { pure = pure && lw.pure_elem(y) }
+      if pure { return lw.pick(e, xs, i) }
+    }
+    _ => {}
+  }
   let xv = lw.settle(lw.expr_borrow_if(x, lw.pure_read(i)), [i])
   let iv = lw.expr(i)
   lw.index_val(e, xv, iv, false)

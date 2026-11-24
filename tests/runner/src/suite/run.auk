@@ -57,6 +57,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("appending_to_owned_lists", appending_to_owned_lists),
   t.test("string_sums", string_sums),
   t.test("small_lists_inline", small_lists_inline),
+  t.test("picking_from_a_literal_list", picking_from_a_literal_list),
   t.test("constants_reading_themselves_panic", constants_reading_themselves_panic),
   t.test("unused_constants_never_run", unused_constants_never_run),
   t.test("async_tasks_and_any_shapes", async_tasks_and_any_shapes),
@@ -1140,6 +1141,30 @@ fn nan_inside_lists_is_unordered() uses env, fs, ffi, time {
         print("{[[1.0], [2.0]] < [[1.0], [3.0]]} {[[3.0], [nan], [1.0]].sort().len()}")
       }
       """, "false false false false false\ntrue true true true\nfalse false false\ntrue 3\n")
+}
+
+/// `[a, b, c][i]` of pure elements evaluates only element i (no list is built); an impure
+/// element keeps every element evaluated in order; the bounds check is the list's.
+fn picking_from_a_literal_list() uses env, fs, ffi, time {
+  expect_out("pick", r"""
+      fn noisy(s: str): str {
+        print("eval {s}")
+        s
+      }
+      fn main() {
+        let n = "7"
+        var out: [str] = []
+        for k in 0..4 { out.push([n, "(" + n + ")", "-" + n, "x"][k]) }
+        print(out)
+        print([noisy("a"), noisy("b")][1])
+      }
+      """, "[\"7\", \"(7)\", \"-7\", \"x\"]\neval a\neval b\nb\n")
+  expect_panic("pick_oob", r"""
+      fn main() {
+        let i = 0 - 1
+        print(["p", "q"][i])
+      }
+      """, "index -1 out of range for length 2")
 }
 
 /// A short list keeps its elements in its own object (`INLINE_BYTES`, arr.auk) and moves them
