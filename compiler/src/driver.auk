@@ -60,7 +60,7 @@ pub fn main(args: [str]): int! uses fs, env, proc, time, ffi {
   if what == "build-mir" {
     if rest.len() != 2 || rest[0] != "-o" { return usage(what) }
     let (prog, info) = mir.reader.read(text)?
-    match native.build(prog, info, rest[1]) {
+    match native.build(prog, info, rest[1], false) {
       ok(_) => {}
       err(e) => {
         // the message is a whole `error: ...` report, as `auk build` prints it

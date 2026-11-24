@@ -261,8 +261,8 @@ fn jit_child(cx: resolve.Sources, mode: mir.progen.Mode, core: bool, file: str, 
 
 /// `auk build`: compile `path` (a release build: optimized, no `ensures`, no holes allowed) to
 /// an object file and link it with the runtime library into `out`. `debuginfo` (`-g`) adds
-/// DWARF line tables (on macOS, in `<out>.dSYM`).
-pub fn build_native(cx: resolve.Sources, path: str, out: str, debuginfo: bool): ()! uses fs, env, proc, ffi {
+/// DWARF line tables (on macOS, in `<out>.dSYM`); `o3` (`-O3`) optimizes harder, for slower builds.
+pub fn build_native(cx: resolve.Sources, path: str, out: str, debuginfo: bool, o3: bool): ()! uses fs, env, proc, ffi {
   let tp = check_program(cx, path)?
   var tr = mir.progen.no_trace()
   tr.lines = debuginfo
@@ -280,7 +280,7 @@ pub fn build_native(cx: resolve.Sources, path: str, out: str, debuginfo: bool): 
     s = s + "  (fill them in, or use `auk run` / `auk test`, which allow holes)\n"
     return fail(s)
   }
-  native.build(g.prog, g.info, out)
+  native.build(g.prog, g.info, out, o3)
 }
 
 /// `auk build --lib [--bc] <file> -o <out>`: an object file (or LLVM bitcode) with the `export
@@ -541,11 +541,13 @@ pub fn cli(cx: resolve.Sources, cmd: str, args0: [str]): int uses fs, env, proc,
   var trace = no_trace_opts()
   var lib = false
   var bc = false
+  var o3 = false
   if cmd == "build" {
     debuginfo = args.contains("-g")
     lib = args.contains("--lib")
     bc = args.contains("--bc")
-    args = args.filter(a => a != "-g" && a != "--lib" && a != "--bc")
+    o3 = args.contains("-O3")
+    args = args.filter(a => a != "-g" && a != "--lib" && a != "--bc" && a != "-O3")
   } else {
     match trace_flags(args, cmd != "test") {
       ok((t, rest)) => {
@@ -577,7 +579,7 @@ pub fn cli(cx: resolve.Sources, cmd: str, args0: [str]): int uses fs, env, proc,
     } else if rest.len() == 2 && rest[0] == "-o" {
       rest[1]
     } else {
-      eprint("usage: auk build [-g] <file.auk> [-o out]  |  auk build --lib [--bc] <file.auk> -o <out>")
+      eprint("usage: auk build [-g] [-O3] <file.auk> [-o out]  |  auk build --lib [--bc] <file.auk> -o <out>")
       return 2
     }
     if lib {
@@ -597,7 +599,7 @@ pub fn cli(cx: resolve.Sources, cmd: str, args0: [str]): int uses fs, env, proc,
       eprint("error: `--bc` is for `auk build --lib`")
       return 2
     }
-    return match build_native(cx, path, out, debuginfo) {
+    return match build_native(cx, path, out, debuginfo, o3) {
       ok(_) => 0
       err(e) => {
         posix.eprint_raw("{e}")

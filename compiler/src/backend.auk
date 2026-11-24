@@ -95,6 +95,7 @@ fn build(
   let triple = llvm.target.get_target_machine_triple(tm)
   var g = codegen.new(cx, "auk", prog, info, live, mir.layout.arch_of(triple))
   g.inline_rt = level != Level.O0
+  g.inline_rc = level == Level.O3
   codegen.program(&g, ex)?
   let m = g.m
   var rt_syms = g.rt_funcs.keys() + g.rt_data.keys()
@@ -232,9 +233,9 @@ pub fn jit_eval(prog: mir.Program, info: mir.types.TyInfo): (ffi.Ptr, ffi.Ptr)! 
 }
 
 /// Compile a program to an object file whose `main` is the entry point; `opt`: optimize (O2,
-/// with the runtime's inlinable functions).
-pub fn object(prog: mir.Program, info: mir.types.TyInfo, opt: bool): [int]! uses fs, env, ffi {
-  let level = if opt { Level.O2 } else { Level.O0 }
+/// with the runtime's inlinable functions; O3 with `o3`).
+pub fn object(prog: mir.Program, info: mir.types.TyInfo, opt: bool, o3: bool): [int]! uses fs, env, ffi {
+  let level = if opt && o3 { Level.O3 } else if opt { Level.O2 } else { Level.O0 }
   let b = build(prog, info, exports("main"), none, level, opt, false)?
   // AUK_EMIT_BC=<file>: also write the module the object is made from, as bitcode (cutting the
   // bootstrap seed: scripts/cut_seed.sh)

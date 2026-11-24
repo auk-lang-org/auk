@@ -74,6 +74,9 @@ pub struct Gen {
   inplace: [[bool]],
   /// Compile the hot runtime calls inline (`intrin`; every level but O0).
   inline_rt: bool,
+  /// `auk build -O3`: small refcount helpers always inline (a release of a value just moved
+  /// out folds away; faster code, slower builds and more of it).
+  inline_rc: bool,
   /// The element size of the `auk_arr_at` call being compiled, when its caller knows it.
   elem_hint: int?,
   /// Debug info (`auk build -g`), and the current function's subprogram.
@@ -218,6 +221,7 @@ pub fn new(
     live,
     inplace: [],
     inline_rt: false,
+    inline_rc: false,
     elem_hint: none,
     debug,
     sp: none,
@@ -508,6 +512,11 @@ pub fn program(g: var Gen, ex: Exports): ()! uses ffi {
     let export = is_entry || ex.all || ex.names.contains(f.name) || raw_export > 0
     llvm.values.set_linkage(fv, if export { llvm.EXTERNAL_LINKAGE } else { llvm.INTERNAL_LINKAGE })
     if raw_export == 2 { llvm.values.add_attribute_at_index(fv, llvm.ATTRIBUTE_FUNCTION_INDEX, enum_attr(g, "inlinehint")) }
+    // a small retain/release helper (an enum's, of up to two references, as a tree node's):
+    // inline, so releasing a value just moved out (a zero) folds away
+    if g.inline_rc && f.name.starts_with("dk_rc") && rc_ops(f.body) <= 2 {
+      llvm.values.add_attribute_at_index(fv, llvm.ATTRIBUTE_FUNCTION_INDEX, enum_attr(g, "alwaysinline"))
+    }
     // a `noinline export fn`: kept out of its callers, and out of programs (`rtlink`)
     if raw_export == 3 { llvm.values.add_attribute_at_index(fv, llvm.ATTRIBUTE_FUNCTION_INDEX, enum_attr(g, "noinline")) }
     for (k, a) in sig.attrs { llvm.values.add_attribute_at_index(fv, k, a) }
@@ -1691,6 +1700,20 @@ fn call(g: var Gen, cl: mir.Callee, args: [mir.Ex], ret: mir.MTy): V uses ffi = 
     let c = build_call(&g, sig, fv, vals)
     c_result(&g, c, out, rp, ret)
   }
+}
+
+/// How many effects (calls) `ss` makes, a loop counting as many: the size of a refcount helper.
+fn rc_ops(ss: [mir.Stmt]): int {
+  var n = 0
+  for st in ss {
+    match st {
+      Do(_) => n += 1
+      If(_, a, b) => n += rc_ops(a) + rc_ops(b)
+      Loop(_, _) => n += 100
+      _ => {}
+    }
+  }
+  n
 }
 
 /// A runtime function's declaration (with the signature of its first use; later calls with

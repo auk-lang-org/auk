@@ -318,9 +318,9 @@ fn link_command(inputs: [str], out: str, macos: bool): (str, [str])! uses fs, en
 }
 
 /// Compile `prog` (the MIR of a release build: `auk dump mir --release [-g]`) and link it into
-/// the executable `out`.
-pub fn build(prog: mir.Program, info: mir.types.TyInfo, out: str): ()! uses fs, env, proc, ffi {
-  let obj = match backend.object(prog, info, true) {
+/// the executable `out`; `o3`: optimize harder (`auk build -O3`).
+pub fn build(prog: mir.Program, info: mir.types.TyInfo, out: str, o3: bool): ()! uses fs, env, proc, ffi {
+  let obj = match backend.object(prog, info, true, o3) {
     ok(o) => o
     err(e) => return fail("error: code generation failed (this is an auk compiler bug): {e}\n")
   }
