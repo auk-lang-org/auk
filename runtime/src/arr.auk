@@ -189,6 +189,21 @@ pub export fn auk_arr_make_unique(pa: raw.Ptr<raw.Ptr<abi.Arr>>): raw.Ptr<()> us
   raw.cast(pa.load().data)
 }
 
+/// `auk_arr_set` of the caller's own value `e` (never an element of *pa): moved in, no
+/// retain (released if `i` is out of range, before the panic).
+export fn auk_arr_set_own(pa: raw.Ptr<raw.Ptr<abi.Arr>>, i: i64, e: raw.Ptr<()>, loc: raw.Ptr<u8>) uses raw, ffi {
+  let n = auk_arr_len(pa.load())
+  if i < 0 || i >= n {
+    release_elem(pa.load().ops, raw.cast(e))
+    oob(loc, i, n)
+  }
+  ensure_unique_cap(pa, n)
+  let a = pa.load()
+  let sz = a.ops.size
+  release_elem(a.ops, elem(a, i))
+  raw.copy(elem(a, i), e, sz)
+}
+
 export fn auk_arr_set(pa: raw.Ptr<raw.Ptr<abi.Arr>>, i: i64, e: raw.Ptr<()>, loc: raw.Ptr<u8>) uses raw, ffi {
   let n = auk_arr_len(pa.load())
   if i < 0 || i >= n {

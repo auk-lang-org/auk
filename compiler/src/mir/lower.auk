@@ -456,6 +456,19 @@ pub fn own(lw: var Lower, v: Val): mir.Ex {
   v.c
 }
 
+/// A counted value we can hand over without a retain: an owned temporary (unregistered now) or
+/// a local at its last use (moved out); none for anything else (a borrowed value, retained by
+/// whoever stores it).
+fn movable_var(lw: var Lower, v: Val): mir.Ex? {
+  if v.is_never() || !lw.g.needs_rc(v.ty) { return none }
+  if v.owned {
+    if !v.c.is_var() { return none }
+    lw.unregister(v.c)
+    return v.c
+  }
+  lw.take_movable(v)
+}
+
 /// If `v` is a local's last-use read (`name_ref`), move it: zero the local. Returns whether it
 /// did (then `v.c` is owned by the caller).
 fn take_movable(lw: var Lower, v: Val): mir.Ex? {
@@ -501,6 +514,32 @@ fn owns_var(lw: var Lower, c: mir.Ex): bool {
     }
   }
   false
+}
+
+/// A read of local `l`, known by `id` in the move plan (an expression's id, or a shorthand
+/// struct field's `shorthand_id`), at `span`.
+fn local_read(lw: var Lower, l: int, id: int, span: diag.Span): Val {
+  match lw.f.locals.get(l) {
+    some(s) => {
+      // a last use of a local that owns its value: `own` may move it
+      if lw.f.moves.contains(id) && s.c.is_var() && lw.g.needs_rc(s.ty) && lw.owns_var(s.c) &&
+        lw.sole_local(l, s.c) {
+        var seen: {types.Ty: bool} = {}
+        if !mir.types.may_hold_handle(lw.g.info, s.ty, &seen) {
+          let alias = lw.decl(s.ty, s.c)
+          let site = if lw.g.move_log { "{lw.file}:{span.line}:{span.col}" } else { "" }
+          lw.f.movable.push((alias, s.c, site, none))
+          return plain(alias, s.ty)
+        }
+      }
+      plain(s.c, s.ty)
+    }
+    none => {
+      // a local we never bound (unreachable code): a zero
+      let ty = lw.local_ty(l)
+      plain(lw.g.zero(ty), ty)
+    }
+  }
 }
 
 /// Is `l` the only local held in the variable `c`? (A pattern that binds the whole value, as
@@ -1597,8 +1636,25 @@ fn tail_call(lw: var Lower, e: ast.Expr): Val {
   let params = tc.params
   let label = tc.label
   var news: [mir.Ex] = []
+  // an argument that is its own parameter, unchanged (`go(xs, n + 1)` passing `xs` on): no
+  // retain, release or store
+  var same: [bool] = []
   for k, a in call.args {
     let x = find_expr(exprs, a.node)!
+    same.push(false)
+    if !a.by_ref && k < params.len() && !params[k].2 {
+      match (x.kind, lw.t.names.get(x.id)) {
+        (Name(_), some(Local(l))) => match lw.f.locals.get(l) {
+          some(slot) => if slot.c == params[k].0 && !lw.t.locals[l].mutable {
+            same[k] = true
+            news.push(params[k].0)
+            continue
+          }
+          none => {}
+        }
+        _ => {}
+      }
+    }
     if a.by_ref {
       let inner = unref(x)
       let l = match lw.t.names.get(inner.id) {
@@ -1616,6 +1672,7 @@ fn tail_call(lw: var Lower, e: ast.Expr): Val {
   }
   lw.cleanup_from(1)
   for k, (p, ty, var_) in params {
+    if k < same.len() && same[k] { continue }
     if !var_ {
       match lw.g.release(ty, p) {
         some(r) => lw.emit(r)
@@ -2206,16 +2263,22 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
     let ops = lw.g.ops(et)
     let new = mir.rt("auk_arr_new", [ops, mir.int_(xs.len())], d(ty))
     if xs.len() == 0 { return lw.tmp(ty, new) }
-    var parts: [mir.Ex] = []
+    var parts: [Val] = []
     for i, x in xs {
-      let v = lw.settle(lw.expr(x), xs.skip(i + 1))
-      parts.push(lw.val_as(v, et))
+      parts.push(lw.settle(lw.expr(x), xs.skip(i + 1)))
     }
-    // the array is built after its elements are evaluated (like a C array literal)
+    // the array is built after its elements are evaluated (like a C array literal); an owned
+    // element (or a local at its last use) moves in
     let a = lw.tmp(ty, new)
-    for c in parts {
-      let el = if c.is_place() { c } else { lw.decl(et, c) }
-      lw.do_(mir.rt("auk_arr_push", [a.c.addr(), el.addr()], mir.MTy.Void))
+    for v in parts {
+      match lw.movable_var(v) {
+        some(c) => lw.do_(mir.rt("auk_arr_push_own", [a.c.addr(), c.addr().cast(mir.void_ptr())], mir.MTy.Void))
+        none => {
+          let c = lw.val_as(v, et)
+          let el = if c.is_place() { c } else { lw.decl(et, c) }
+          lw.do_(mir.rt("auk_arr_push", [a.c.addr(), el.addr()], mir.MTy.Void))
+        }
+      }
     }
     a
   }
@@ -2231,10 +2294,8 @@ fn expr_inner(lw: var Lower, e: ast.Expr, tail: bool): Val = match e.kind {
     let m = lw.tmp(ty, new)
     for (k, v) in es {
       let kv = lw.settle(lw.expr(k), [v])
-      let kc = lw.lvalue(kv, kt)
       let vv = lw.expr(v)
-      let vc = lw.lvalue(vv, vt)
-      lw.do_(mir.rt("auk_map_set", [m.c.addr(), kc.addr(), vc.addr()], mir.MTy.Void))
+      lw.map_store(m.c, kv, kt, vv, vt)
     }
     m
   }
@@ -2275,29 +2336,7 @@ fn closure_val(f: int, fnty: types.Ty, env: mir.Ex): mir.Ex =
 fn name_ref(lw: var Lower, e: ast.Expr): Val {
   let n = lw.t.names.get(e.id) else return val_never()
   match n {
-    Local(l) => {
-      match lw.f.locals.get(l) {
-        some(s) => {
-          // a last use of a local that owns its value: `own` may move it
-          if lw.f.moves.contains(e.id) && s.c.is_var() && lw.g.needs_rc(s.ty) && lw.owns_var(s.c) &&
-            lw.sole_local(l, s.c) {
-            var seen: {types.Ty: bool} = {}
-            if !mir.types.may_hold_handle(lw.g.info, s.ty, &seen) {
-              let alias = lw.decl(s.ty, s.c)
-              let site = if lw.g.move_log { "{lw.file}:{e.span.line}:{e.span.col}" } else { "" }
-              lw.f.movable.push((alias, s.c, site, none))
-              return plain(alias, s.ty)
-            }
-          }
-          return plain(s.c, s.ty)
-        }
-        none => {}
-      }
-      // a local we never bound (unreachable code): a zero
-      let ty = lw.local_ty(l)
-      let z = lw.g.zero(ty)
-      plain(z, ty)
-    }
+    Local(l) => lw.local_read(l, e.id, e.span)
     Const(c) => {
       let gt = lw.g.const_getter(c)
       let ty = lw.tp.consts[c].ty
@@ -3624,6 +3663,15 @@ fn assign_to(lw: var Lower, target: ast.Expr, v: Val) {
         Tuple(ts) => ts
         _ => return
       }
+      // an owned tuple is taken apart: each field moves to its target (no retain, and no
+      // release of the whole)
+      if v.owned && v.c.is_var() && xs.len() == ets.len() {
+        lw.unregister(v.c)
+        var els: [Val] = []
+        for i, et in ets { els.push(lw.tmp(et, lw.fld(v.c, mir.Sel.F(i)))) }
+        for i, x in xs { lw.assign_to(x, els[i]) }
+        return
+      }
       let w = lw.lvalue(v, v.ty)
       for i, x in xs {
         if i >= ets.len() { break }
@@ -3639,16 +3687,19 @@ fn assign_to(lw: var Lower, target: ast.Expr, v: Val) {
       match bt {
         Map(kt, vt) => {
           let kv = lw.pre_or(pre, index)
-          let k = lw.lvalue(kv, kt)
-          let vc = lw.lvalue(v, vt)
-          lw.do_(mir.rt("auk_map_set", [b.addr(), k.addr().cast(mir.void_ptr()), vc.addr().cast(mir.void_ptr())], mir.MTy.Void))
+          lw.map_store(b, kv, kt, v, vt)
           return
         }
         List(et) => {
           let iv = lw.pre_or(pre, index)
-          let vc = lw.lvalue(v, et)
           let lc = lw.loc(target.span)
-          lw.do_(mir.rt("auk_arr_set", [b.addr(), iv.c, vc.addr().cast(mir.void_ptr()), lc], mir.MTy.Void))
+          match lw.movable_var(v) {
+            some(c) => lw.do_(mir.rt("auk_arr_set_own", [b.addr(), iv.c, c.addr().cast(mir.void_ptr()), lc], mir.MTy.Void))
+            none => {
+              let vc = lw.lvalue(v, et)
+              lw.do_(mir.rt("auk_arr_set", [b.addr(), iv.c, vc.addr().cast(mir.void_ptr()), lc], mir.MTy.Void))
+            }
+          }
           return
         }
         _ => {}
@@ -3660,6 +3711,33 @@ fn assign_to(lw: var Lower, target: ast.Expr, v: Val) {
     _ => {}
   }
   lw.assign_place(target, v)
+}
+
+/// `m[k] = v` into the map variable `m`: owned keys and values (or locals at their last use)
+/// move in (`auk_map_set_own`), others are retained by the map.
+fn map_store(lw: var Lower, m: mir.Ex, kv: Val, kt: types.Ty, vv: Val, vt: types.Ty) {
+  var own = 0
+  let kc = match lw.movable_var(kv) {
+    some(c) => {
+      own = own | 1
+      c
+    }
+    none => lw.lvalue(kv, kt)
+  }
+  let vc = match lw.movable_var(vv) {
+    some(c) => {
+      own = own | 2
+      c
+    }
+    none => lw.lvalue(vv, vt)
+  }
+  let k = kc.addr().cast(mir.void_ptr())
+  let v = vc.addr().cast(mir.void_ptr())
+  if own == 0 {
+    lw.do_(mir.rt("auk_map_set", [m.addr(), k, v], mir.MTy.Void))
+  } else {
+    lw.do_(mir.rt("auk_map_set_own", [m.addr(), k, v, mir.int_as(own, mir.MTy.I32)], mir.MTy.Void))
+  }
 }
 
 fn assign_place(lw: var Lower, target: ast.Expr, v: Val) {
@@ -4328,6 +4406,16 @@ fn stable_root(lw: var Lower, e: ast.Expr): bool {
   }
 }
 
+/// The reference a `for` loop iterates `v` (its iterable `iter`'s value) through: the variable
+/// itself when it is a `stable_root` (nothing changes or frees it while the loop runs: no
+/// retain); else a reference of the loop's own (moved in, or retained), released after it.
+fn loop_ref(lw: var Lower, iter: ast.Expr, v: Val): mir.Ex {
+  if !v.owned && v.c.is_var() && lw.stable_root(iter) { return v.c }
+  let it = lw.hold(v)
+  lw.register(it, v.ty)
+  it
+}
+
 fn match_(lw: var Lower, e: ast.Expr, scrut: ast.Expr, arms: [ast.Arm], tail: bool): Val {
   let ty = lw.ty(e.id)
   // arms bind owned copies before their bodies run, and guards are pure
@@ -4646,10 +4734,10 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
         List(et) => et
         _ => return
       }
-      let it = lw.hold(v)
-      lw.register(it, types.list(et))
-      // `it` is the loop's own reference, so the body can't change the list under it (a change
-      // copies): its length and data pointer are read once, here
+      let it = lw.loop_ref(iter, v)
+      // `it` is the loop's own reference (or a list nothing can change while the loop runs), so
+      // the body can't change the list under it (a change copies): its length and data pointer
+      // are read once, here
       let n = lw.decl(types.Ty.Int, mir.rt("auk_arr_len", [it], ty_int()))
       let pt = d(types.Ty.Ptr(et))
       let data = lw.bdecl(mir.int_as(0, pt))
@@ -4679,9 +4767,7 @@ fn for_(lw: var Lower, e: ast.Expr, index: ast.Pat?, pat: ast.Pat, iter: ast.Exp
         Map(k, x) => (k, x)
         _ => return
       }
-      let mt = v.ty
-      let m = lw.hold(v)
-      lw.register(m, mt)
+      let m = lw.loop_ref(iter, v)
       let it = lw.bdecl(mir.int_(0))
       let kp = lw.bdecl(mir.null())
       let vp = lw.bdecl(mir.null())
@@ -5215,7 +5301,7 @@ fn struct_lit(lw: var Lower, e: ast.Expr): Val {
   let s = types.subst_of(lw.tp.defs, dd, targs)
   let defs = types.fields(lw.tp.defs, dd)
   var given: [(int, mir.Ex)] = []
-  for (fi, fv) in sl.fields {
+  for k, (fi, fv) in sl.fields {
     let ft = types.subst(defs[fi].ty, s)
     let v = match fv {
       Expr(id) => {
@@ -5232,14 +5318,8 @@ fn struct_lit(lw: var Lower, e: ast.Expr): Val {
         }
       }
       Local(l, cs) => {
-        let (c, lt) = match lw.f.locals.get(l) {
-          some(sl2) => (sl2.c, sl2.ty)
-          none => {
-            let lt = lw.local_ty(l)
-            (lw.g.zero(lt), lt)
-          }
-        }
-        lw.coerce(plain(c, lt), cs, e.id)
+        let r = lw.local_read(l, mir.lower.live.shorthand_id(e.id, k), e.span)
+        lw.coerce(r, cs, e.id)
       }
     }
     let o = lw.own_as(v, ft)

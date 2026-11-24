@@ -1419,6 +1419,9 @@ pub fn show_fn(g: var Gen, t: types.Ty): mir.FRef? {
   if g.is_err_ty(t) { return rt("auk_err_show") }
   match t {
     Fn(_, _) | Task(_) => return none
+    // the runtime shows a list or map through its element ops: no wrapper per type
+    List(_) => return rt("auk_arr_show")
+    Map(_, _) => return rt("auk_map_show")
     _ => {}
   }
   if mir.types.is_foreign(g.info, t) { return rt("auk_ffi_ptr_show") }
@@ -1861,6 +1864,8 @@ pub fn cmp_expr(g: var Gen, t: types.Ty, a: mir.Ex, b: mir.Ex): mir.Ex {
       mir.bin(mir.BOp.Sub, gt, lt)
     }
     Str => mir.rt("auk_str_cmp", [a, b], mir.MTy.I32).cast(int)
+    // a list through its element ops (no wrapper per type; `cmp_fn` makes one for ops tables)
+    List(_) when g.user_impl(types.Builtin.Ord, t) == none => mir.rt("auk_arr_cmp", [a, b], mir.MTy.I32).cast(int)
     _ => match g.cmp_fn(t) {
       some(f) => g.call_ref(f, [a, b], int)
       none => mir.int_(0)
@@ -2139,8 +2144,7 @@ fn derive_tov_rest(g: var Gen, t: types.Ty, v: mir.Ex, vt: mir.MTy, mty: types.T
       let el = mir.rt("auk_arr_at", [v, i, mir.null().cast(mir.MTy.CStr)], mir.void_ptr()).cast(mir.ptr(d(x))).deref(d(x))
       let e = g.tov_expr(x, el)
       let ev = b.decl(e)
-      b.do_(mir.rt("auk_arr_push", [xs.addr(), ev.addr()], mir.MTy.Void))
-      b.do_(mir.rt("auk_value_release", [ev], mir.MTy.Void))
+      b.do_(mir.rt("auk_arr_push_own", [xs.addr(), ev.addr().cast(mir.void_ptr())], mir.MTy.Void))
       b.emit(mir.Stmt.Continue)
       b.close()
       tov_wrap(&b, vt, "auk_value_list", xs)
@@ -2157,8 +2161,7 @@ fn derive_tov_rest(g: var Gen, t: types.Ty, v: mir.Ex, vt: mir.MTy, mty: types.T
       b.close()
       let e = g.tov_expr(x, vp.cast(mir.ptr(d(x))).deref(d(x)))
       let ev = b.decl(e)
-      b.do_(mir.rt("auk_map_set", [m.addr(), kp, ev.addr()], mir.MTy.Void))
-      b.do_(mir.rt("auk_value_release", [ev], mir.MTy.Void))
+      b.do_(mir.rt("auk_map_set_own", [m.addr(), kp, ev.addr(), mir.int_as(2, mir.MTy.I32)], mir.MTy.Void))
       b.close()
       tov_wrap(&b, vt, "auk_value_map", m)
     }
@@ -2347,11 +2350,7 @@ fn derive_fromv_rest(g: var Gen, c: FromV, vty: types.Ty, b: var mir.Body) {
       b.emit(mir.Stmt.Ret(fv_err(c, g.fld(xr, mir.Sel.F(2)))))
       b.close()
       let xv = g.fld(xr, mir.Sel.F(1))
-      b.do_(mir.rt("auk_arr_push", [out.addr(), xv.addr()], mir.MTy.Void))
-      match g.release(x, xv) {
-        some(rel) => b.emit(rel)
-        none => {}
-      }
+      b.do_(mir.rt("auk_arr_push_own", [out.addr(), xv.addr().cast(mir.void_ptr())], mir.MTy.Void))
       b.emit(mir.Stmt.Continue)
       b.close()
       b.emit(mir.Stmt.Ret(fv_ok(c, out)))
@@ -2376,11 +2375,7 @@ fn derive_fromv_rest(g: var Gen, c: FromV, vty: types.Ty, b: var mir.Body) {
       b.emit(mir.Stmt.Ret(fv_err(c, g.fld(xr, mir.Sel.F(2)))))
       b.close()
       let xv = g.fld(xr, mir.Sel.F(1))
-      b.do_(mir.rt("auk_map_set", [out.addr(), kp, xv.addr()], mir.MTy.Void))
-      match g.release(x, xv) {
-        some(rel) => b.emit(rel)
-        none => {}
-      }
+      b.do_(mir.rt("auk_map_set_own", [out.addr(), kp, xv.addr(), mir.int_as(2, mir.MTy.I32)], mir.MTy.Void))
       b.close()
       b.emit(mir.Stmt.Ret(fv_ok(c, out)))
     }

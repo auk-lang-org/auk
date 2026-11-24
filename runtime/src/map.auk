@@ -259,24 +259,30 @@ raw struct Scratch {
 }
 
 pub export fn auk_map_set(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>) uses raw, ffi {
+  auk_map_set_own(pm, k_in, v_in, 0)
+}
+
+/// `auk_map_set`, taking the caller's own key (`own` & 1) or value (`own` & 2) instead of
+/// retaining them: a value moves in; a key moves in when it is new, else it is released.
+pub export fn auk_map_set_own(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>, own: i32) uses raw, ffi {
   let m0 = pm.load()
   let ks = m0.kops.size
   let vs = m0.vops.size
   if ks <= raw.size_of<Scratch>() && vs <= raw.size_of<Scratch>() {
     var kb: Scratch
     var vb: Scratch
-    set_via(pm, k_in, v_in, raw.cast(raw.addr_of(&kb)), raw.cast(raw.addr_of(&vb)))
+    set_via(pm, k_in, v_in, raw.cast(raw.addr_of(&kb)), raw.cast(raw.addr_of(&vb)), own)
     return
   }
   var kt: abi.Tmp
   var vt: abi.Tmp
-  set_via(pm, k_in, v_in, tmp_get(raw.addr_of(&kt), ks), tmp_get(raw.addr_of(&vt), vs))
+  set_via(pm, k_in, v_in, tmp_get(raw.addr_of(&kt), ks), tmp_get(raw.addr_of(&vt), vs), own)
   tmp_done(raw.addr_of(&kt))
   tmp_done(raw.addr_of(&vt))
 }
 
 /// auk_map_set with k and v: room for the key and the value.
-fn set_via(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>, k: raw.Ptr<u8>, v: raw.Ptr<u8>) uses raw, ffi {
+fn set_via(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>, k: raw.Ptr<u8>, v: raw.Ptr<u8>, own: i32) uses raw, ffi {
   let m0 = pm.load()
   // hold copies of key and value (the value retained) before copy-on-write: they may live in
   // *pm
@@ -285,7 +291,7 @@ fn set_via(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>, 
   raw.copy(k, k_in, ks)
   raw.copy(v, v_in, vs)
   let vretain = m0.vops.retain
-  if !vretain.is_null() {
+  if !vretain.is_null() && (own & 2) == 0 {
     vretain(raw.cast(v))
   }
   let _ = auk_map_make_unique(pm)
@@ -300,9 +306,14 @@ fn set_via(pm: raw.Ptr<raw.Ptr<abi.Map>>, k_in: raw.Ptr<()>, v_in: raw.Ptr<()>, 
       vrelease(raw.cast(abi.map_val(m, e)))
     }
     raw.copy(abi.map_val(m, e), v, vs)
+    // the map keeps its key: an owned one passed in goes
+    let krelease = m.kops.release
+    if !krelease.is_null() && (own & 1) != 0 {
+      krelease(raw.cast(k))
+    }
   } else {
     let kretain = m.kops.retain
-    if !kretain.is_null() {
+    if !kretain.is_null() && (own & 1) == 0 {
       kretain(raw.cast(k))
     }
     if m.n == m.cap {

@@ -11,9 +11,9 @@
 ///
 /// Conservative where evaluation order isn't plain left to right: a closure or `catch` body,
 /// a `match` guard, a struct literal's base, an assignment target. Their names are live and
-/// mentioned, and never moved. A local that is the root of an `is` scrutinee or a `for`
-/// loop's iterable is never moved (pattern bindings and loop elements may borrow from it), nor
-/// the root of a `match` scrutinee inside an arm that binds names.
+/// mentioned, and never moved. The root of a `for` loop's iterable is never moved inside the
+/// loop, nor the root of a `match` scrutinee inside an arm that binds names (loop elements and
+/// pattern bindings may borrow from it). (An `is` binds nothing: its scrutinee may move.)
 ///
 /// Also finds the `match`es whose scrutinee, a local, can be taken apart and its cells reused
 /// by an arm (section 6 of the plan): dead after the `match`, and mentioned nowhere else in the
@@ -48,15 +48,6 @@ pub struct Plan {
 /// The last-use reads of a function body (`body`: its statements, or one expression).
 pub fn analyze(t: typed.Tables, body: [ast.Expr]): Plan {
   var lv = Live { t, moves: {}, pinned: {}, mentioned: {}, counts: {}, brk: [], cont: [], reuse: {} }
-  var all: [ast.Expr] = []
-  for s in body { visit.visit_expr(s, &all) }
-  for e in all {
-    match e.kind {
-      Is(x, _) => lv.pin_root(x)
-      For(_, _, x, _) => lv.pin_root(x)
-      _ => {}
-    }
-  }
   let _ = lv.stmts(body, nothing())
   var out: {int: bool} = {}
   for (id, m) in lv.moves {
@@ -75,17 +66,6 @@ fn root_of(lv: var Live, e: ast.Expr): int? = match e.kind {
 fn local_of(lv: var Live, e: ast.Expr): int? = match lv.t.names.get(e.id) {
   some(Local(l)) => some(l)
   _ => none
-}
-
-fn pin_root(lv: var Live, e: ast.Expr) {
-  match e.kind {
-    Name(_) => match lv.local_of(e) {
-      some(l) => lv.pinned[l] = true
-      none => {}
-    }
-    Field(x, _) | TupleField(x, _) | Index(x, _) | Slice(x, _, _, _) | Unwrap(x) | Ref(x) => lv.pin_root(x)
-    _ => {}
-  }
 }
 
 fn nothing(): {int: bool} {
@@ -222,12 +202,15 @@ fn count_mentions(lv: var Live, e: ast.Expr): {int: int} {
           none => {}
         }
       }
-      Struct(_, fields, _) => for f in fields {
-        if f.value is none {
-          for l, info in lv.t.locals {
-            if info.name == f.name.name { out[l] = (out.get(l) else 0) + 2 }
+      // a shorthand field (`P { name }`) reads its local
+      Struct(_, _, _) => match lv.t.struct_lits.get(x.id) {
+        some(sl) => for (_, fv) in sl.fields {
+          match fv {
+            Local(l, _) => out[l] = (out.get(l) else 0) + 1
+            _ => {}
           }
         }
+        none => {}
       }
       _ => {}
     }
@@ -290,19 +273,27 @@ fn loop_(lv: var Live, cond: ast.Expr?, body: ast.Block, kill: [int], out: {int:
   head
 }
 
+/// A read of local `l` (known by `id`): a last use when nothing after it reads it (and it may
+/// move: `can`).
+fn read(lv: var Live, l: int, id: int, can: bool, out: {int: bool}): {int: bool} {
+  let only = (lv.counts.get(l) else 0) <= 1
+  let last = can && only && !out.contains(l) && !lv.mentioned.contains(l) && !lv.pinned.contains(l)
+  lv.moves[id] = last
+  lv.mentioned[l] = true
+  var live = out
+  live[l] = true
+  live
+}
+
+/// The id a shorthand field's read (field `k` in source order of struct literal `struct_id`)
+/// goes by in `Plan.moves`: negative, never an expression's.
+pub fn shorthand_id(struct_id: int, k: int): int = -(struct_id * 4096 + k) - 1
+
 fn ex(lv: var Live, e: ast.Expr, out: {int: bool}): {int: bool} {
   match e.kind {
     Lit(_) | Hole | FieldSel(_) | Uninit => out
     Name(_) => match lv.local_of(e) {
-      some(l) => {
-        let only = (lv.counts.get(l) else 0) <= 1
-        let last = only && !out.contains(l) && !lv.mentioned.contains(l) && !lv.pinned.contains(l)
-        lv.moves[e.id] = last
-        lv.mentioned[l] = true
-        var live = out
-        live[l] = true
-        live
-      }
+      some(l) => lv.read(l, e.id, true, out)
       none => out
     }
     Measured(x, _) | Field(x, _) | TupleField(x, _) | Unary(_, x) | Unwrap(x) | Try(x) |
@@ -344,26 +335,32 @@ fn ex(lv: var Live, e: ast.Expr, out: {int: bool}): {int: bool} {
         some(b) => lv.mention_all(b, out)
         none => out
       }
-      // a shorthand field (`Point { x, y }`) reads the local of that name: live, never moved
-      for f in fields {
-        match f.value {
-          none => for l, info in lv.t.locals {
-            if info.name == f.name.name {
-              live[l] = true
-              lv.mentioned[l] = true
+      // the fields in source order; a shorthand one (`Point { x, y }`) reads its local, a read
+      // known by `shorthand_id` (it has no expression of its own)
+      let sl = lv.t.struct_lits.get(e.id) else {
+        var xs: [ast.Expr] = []
+        for f in fields {
+          match f.value {
+            some(v) => xs.push(v)
+            none => {}
+          }
+        }
+        return lv.seq(xs, live)
+      }
+      var k = sl.fields.len() - 1
+      while k >= 0 {
+        match sl.fields[k].1 {
+          Expr(id) => for f in fields {
+            match f.value {
+              some(v) => if v.id == id { live = lv.ex(v, live) }
+              none => {}
             }
           }
-          some(_) => {}
+          Local(l, cs) => live = lv.read(l, shorthand_id(e.id, k), cs.len() == 0, live)
         }
+        k -= 1
       }
-      var xs: [ast.Expr] = []
-      for f in fields {
-        match f.value {
-          some(v) => xs.push(v)
-          none => {}
-        }
-      }
-      lv.seq(xs, live)
+      live
     }
     Else(x, arm) => {
       let a = lv.alt(arm.body, none, out)
@@ -448,7 +445,24 @@ fn ex(lv: var Live, e: ast.Expr, out: {int: bool}): {int: bool} {
         some(p) => kill = kill + lv.binds_of(p)
         none => {}
       }
+      // the loop's elements may borrow from its iterable: its root stays put in the body (the
+      // loop holds a value of its own, so after the loop it may move)
+      let root = lv.root_of(iter)
+      var pin_here = false
+      match root {
+        some(r) => if !lv.pinned.contains(r) {
+          lv.pinned[r] = true
+          pin_here = true
+        }
+        none => {}
+      }
       let head = lv.loop_(none, body, kill, out)
+      if pin_here {
+        match root {
+          some(r) => { let _ = lv.pinned.remove(r) }
+          none => {}
+        }
+      }
       lv.ex(iter, union(head, out))
     }
     Block(b) => lv.block_e(b, out)

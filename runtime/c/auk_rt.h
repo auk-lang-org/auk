@@ -645,6 +645,7 @@ AUK_API void *auk_arr_at(const AukArr *a, int64_t i, const char *loc);
 AUK_API bool auk_arr_get_opt(const AukArr *a, int64_t i, void *out);
 AUK_API void *auk_arr_make_unique(AukArr **pa);
 AUK_API void auk_arr_set(AukArr **pa, int64_t i, const void *e, const char *loc);
+AUK_API void auk_arr_set_own(AukArr **pa, int64_t i, const void *e, const char *loc);
 AUK_API void auk_arr_push(AukArr **pa, const void *e);
 /* push an owned value: the list takes the caller's reference (no retain) */
 AUK_API void auk_arr_push_own(AukArr **pa, const void *e);
@@ -687,6 +688,7 @@ AUK_API bool auk_map_contains(const AukMap *m, const void *k);
 AUK_API AukMap *auk_map_copy(const AukMap *m);
 AUK_API void *auk_map_make_unique(AukMap **pm);
 AUK_API void auk_map_set(AukMap **pm, const void *k, const void *v);
+AUK_API void auk_map_set_own(AukMap **pm, const void *k, const void *v, int32_t own);
 AUK_API bool auk_map_remove(AukMap **pm, const void *k, void *out);
 AUK_API bool auk_map_next(const AukMap *m, int64_t *it, void **k, void **v);
 AUK_API AukArr *auk_map_keys(const AukMap *m);
