@@ -704,5 +704,6 @@ now makes `[hidden]` always hidden.
 are gone. Use `titled(title)` with `.with_css`/`.with_every`, and `answer`/`render`. `serve` takes a
 `Page` instead of a title.
 
-See [`examples/live-site`](../../examples/live-site) for `splash` together with `sup`,
-`splash-nav`, a flash, a drag-and-drop ledge board and `auk run --live`.
+See [`examples/board`](../../examples/board), a multiplayer kanban board with live cursors and
+presence, for every feature of `splash` together with `sup` and `auk run --live`, and
+[`examples/live-site`](../../examples/live-site) for a smaller seabird log.

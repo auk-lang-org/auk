@@ -1174,12 +1174,22 @@ fn fetch(b: var Browser, method: str, kind: str, body: str): str {
     some(f) => encoding.percent_decode(f) else f
     none => ""
   }
+  // a redirect's flash shows on the page moved to, as it does in a browser
+  let said = b.flash
   match r.headers.get("x-splash-goto") {
-    some(to) => return go(&b, to)
+    some(to) => {
+      let v = go(&b, to)
+      if b.flash == "" { b.flash = said }
+      return v
+    }
     none => {}
   }
   match r.headers.get("location") {
-    some(to) => return open(&b, to)
+    some(to) => {
+      let v = open(&b, to)
+      if b.flash == "" { b.flash = said }
+      return v
+    }
     none => {}
   }
   if r.status == 204 || r.status == 429 { return b.view }
@@ -2154,7 +2164,6 @@ let CLIENT = slim(r"""
       gesture = { id: e.pointerId, el, x: e.clientX, y: e.clientY, armed: false, over: null, ghost: null, dx: 0, dy: 0 };
       noselect(true);
       clearSelect();
-      try { if (el.setPointerCapture) el.setPointerCapture(e.pointerId); } catch (err) {}
     });
     document.addEventListener("pointermove", (e) => {
       if (!gesture || e.pointerId !== gesture.id) return;
@@ -2163,6 +2172,9 @@ let CLIENT = slim(r"""
       if (!gesture.armed) {
         if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 5) return;
         gesture.armed = true;
+        // captured only now: captured from the press, a click inside the card (a splash-click
+        // on its title) would be retargeted to the card itself
+        try { if (gesture.el.setPointerCapture) gesture.el.setPointerCapture(e.pointerId); } catch (err) {}
         gesture.el.classList.add("splash-dragging");
         lift(gesture.el, e.clientX, e.clientY);
       }
@@ -2833,7 +2845,7 @@ test "a pretend browser: visits, events, refreshes, moves, redirects, flashes" {
   var other = browser(r => site(s, r)).with_session("someone-else")
   assert other.open("/") == "<p>/</p>n=0"
   assert b.send(Click("leave", "")) == "<p>/bye</p>n=1"
-  assert b.url == "/bye" && b.flash == ""
+  assert b.url == "/bye" && b.flash == "See you"
   s.ch.close()
   await t?
 }
