@@ -44,8 +44,15 @@ struct Parser { data: [int], xref: {int: Entry}, objs: {int: Obj} }
 
 fn is_ws(b: int): bool = b == 32 || b == 9 || b == 10 || b == 13
 
-fn is_delim(b: int): bool = is_ws(b) || b == 0x3c || b == 0x3e || b == 0x5b || b == 0x5d ||
-  b == 0x28 || b == 0x29 || b == 0x2f || b == 0x25
+fn is_delim(b: int): bool = is_ws(b) ||
+  b == 0x3c ||
+  b == 0x3e ||
+  b == 0x5b ||
+  b == 0x5d ||
+  b == 0x28 ||
+  b == 0x29 ||
+  b == 0x2f ||
+  b == 0x25
 
 fn skip_ws(d: [int], i: int): int {
   var j = i
@@ -459,7 +466,10 @@ fn read_xref_at(data: [int], at: int, xref: var {int: Entry}): [int]!PdfErr {
 
 fn load_xrefs(data: [int]): (Parser, [int])!PdfErr {
   let at = rfind(data, "startxref") else fail(Syntax("no startxref"))
-  let (off, _) = parse_int_at(data, at + "startxref".len()) else fail(Syntax("startxref has no offset"))
+  let (off, _) = parse_int_at(
+    data,
+    at + "startxref".len(),
+  ) else fail(Syntax("startxref has no offset"))
   var xref: {int: Entry} = {}
   var trailer = read_xref_at(data, off, &xref)?
   var guard = 0
@@ -467,7 +477,7 @@ fn load_xrefs(data: [int]): (Parser, [int])!PdfErr {
     guard += 1
     if guard > 8 { fail(Syntax("too many cross-reference sections")) }
     match int_of(trailer, "Prev") {
-      some(prev) => trailer = read_xref_at(data, prev, &xref)?,
+      some(prev) => trailer = read_xref_at(data, prev, &xref)?
       none => break
     }
   }
@@ -513,7 +523,10 @@ fn read_object(data: [int], at: int, length: int?): Obj!PdfErr {
   if filter != none {
     let text = ascii(filter else [], 0, (filter else []).len())
     if text.contains("FlateDecode") {
-      if text.contains("ASCII") || text.contains("LZW") || text.contains("DCT") || text.contains("JPX") {
+      if text.contains("ASCII") ||
+        text.contains("LZW") ||
+        text.contains("DCT") ||
+        text.contains("JPX") {
         // FlateDecode is the one this reader inflates. Another filter beside it is not 0.1.
         if text.replace("FlateDecode", "").contains("Decode") {
           fail(Unsupported("a stream filter other than FlateDecode"))
@@ -578,7 +591,10 @@ fn read_indirect(p: var Parser, at: int): Obj!PdfErr {
       let rs = refs_of(body, "Length")
       if rs.len() == 1 {
         let len_obj = cached(&p, rs[0])?
-        let (n, _) = parse_int_at(len_obj.body, 0) else fail(Syntax("stream length is not a number"))
+        let (n, _) = parse_int_at(
+          len_obj.body,
+          0,
+        ) else fail(Syntax("stream length is not a number"))
         return read_object(p.data, at, some(n))?
       }
     }
@@ -631,7 +647,10 @@ fn page_nums(p: var Parser): [int]!PdfErr {
 
 fn catalog_root(data: [int]): int!PdfErr {
   let at = rfind(data, "startxref") else fail(Syntax("no startxref"))
-  let (off, _) = parse_int_at(data, at + "startxref".len()) else fail(Syntax("startxref has no offset"))
+  let (off, _) = parse_int_at(
+    data,
+    at + "startxref".len(),
+  ) else fail(Syntax("startxref has no offset"))
   var xref: {int: Entry} = {}
   let trailer = read_xref_at(data, off, &xref)?
   let roots = refs_of(trailer, "Root")
@@ -641,8 +660,8 @@ fn catalog_root(data: [int]): int!PdfErr {
 
 fn walk_pages(p: var Parser, num: int, out: var [int]): ()!PdfErr {
   let obj = cached(&p, num)?
-  if name_of(obj.body, "Type") == some("Pages") || value_of(obj.body, "Kids") != none &&
-    name_of(obj.body, "Type") != some("Page") {
+  if name_of(obj.body, "Type") == some("Pages") ||
+    value_of(obj.body, "Kids") != none && name_of(obj.body, "Type") != some("Page") {
     let kids = refs_of(obj.body, "Kids")
     if kids.len() == 0 { fail(Syntax("a page tree node has no kids")) }
     for k in kids { walk_pages(&p, k, &out)? }
@@ -840,11 +859,17 @@ fn lit_string(d: [int], i: int): (str, int) {
       j += 1
       if j >= n { break }
       let e = d[j]
-      if e == 0x6e { bs.push(10) } else if e == 0x72 { bs.push(13) } else if e == 0x74 {
+      if e == 0x6e {
+        bs.push(10)
+      } else if e == 0x72 {
+        bs.push(13)
+      } else if e == 0x74 {
         bs.push(9)
-      } else if e == 0x62 { bs.push(8) } else if e == 0x66 { bs.push(12) } else if e == 0x28 ||
-        e == 0x29 ||
-        e == 0x5c {
+      } else if e == 0x62 {
+        bs.push(8)
+      } else if e == 0x66 {
+        bs.push(12)
+      } else if e == 0x28 || e == 0x29 || e == 0x5c {
         bs.push(e)
       } else if e >= 0x30 && e <= 0x37 {
         var oct = e - 0x30
@@ -979,7 +1004,8 @@ fn classic_hello(): [int] {
   let content = "BT 12 0 0 12 40 700 Tm (Hello PDF) Tj ET\n"
   let o1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
   let o2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-  let o3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 800] /Contents 4 0 R >> endobj\n"
+  let o3 =
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 800] /Contents 4 0 R >> endobj\n"
   let o4 = "4 0 obj << /Length {content.len()} >> stream\n{content}endstream\nendobj\n"
   var file = "%PDF-1.4\n"
   var offs: [int] = [0]
@@ -1008,7 +1034,8 @@ fn flate_page(z: [int]): [int] {
   let prefix = "%PDF-1.4\n"
   let o1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
   let o2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-  let o3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
+  let o3 =
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
   let o4a = "4 0 obj << /Filter /FlateDecode /Length {z.len()} >> stream\n"
   let o4b = "\nendstream\nendobj\n"
   var offs: [int] = [0]
@@ -1047,7 +1074,8 @@ test "two runs on one line" {
   let content = "BT 9 0 0 9 40 500 Tm (PRO) Tj 70 500 Td (335) Tj ET\n"
   let o1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
   let o2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-  let o3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Contents 4 0 R >> endobj\n"
+  let o3 =
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Contents 4 0 R >> endobj\n"
   let o4 = "4 0 obj << /Length {content.len()} >> stream\n{content}endstream\nendobj\n"
   var file = "%PDF-1.4\n"
   var offs: [int] = [0]
@@ -1072,7 +1100,8 @@ test "escaped parenthesis and winansi hex" {
   let content = "BT 12 0 0 12 10 100 Tm (A\\(B\\)) Tj ET\n"
   let o1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
   let o2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-  let o3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
+  let o3 =
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
   let o4 = "4 0 obj << /Length {content.len()} >> stream\n{content}endstream\nendobj\n"
   var file = "%PDF-1.4\n"
   var offs: [int] = [0]
@@ -1102,7 +1131,8 @@ test "tj array concatenates a word" {
   let content = "BT 9 0 0 9 20 80 Tm [(CS)-8 (C380)] TJ ET\n"
   let o1 = "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
   let o2 = "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-  let o3 = "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
+  let o3 =
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >> endobj\n"
   let o4 = "4 0 obj << /Length {content.len()} >> stream\n{content}endstream\nendobj\n"
   var file = "%PDF-1.4\n"
   var offs: [int] = [0]

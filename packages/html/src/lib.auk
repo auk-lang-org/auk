@@ -314,8 +314,7 @@ fn skip_until(p: var P, end: str) {
 }
 
 fn is_void(name: str): bool = match name {
-  "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" |
-  "param" | "source" | "track" | "wbr" => true
+  "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
   _ => false
 }
 
@@ -323,9 +322,7 @@ fn raw_element(name: str): bool = name == "script" || name == "style"
 
 /// Start tags that end an open `p`, as in HTML.
 fn closes_p(name: str): bool = match name {
-  "address" | "article" | "aside" | "blockquote" | "div" | "dl" | "fieldset" | "footer" |
-  "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "main" | "nav" |
-  "ol" | "p" | "pre" | "section" | "table" | "ul" | "li" => true
+  "address" | "article" | "aside" | "blockquote" | "div" | "dl" | "fieldset" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "table" | "ul" | "li" => true
   _ => false
 }
 
@@ -372,7 +369,12 @@ fn read_name(p: var P): str {
   var s = ""
   while true {
     match at(p) {
-      some(c) when c != ' ' && c != '\n' && c != '\t' && c != '\r' && c != '>' && c != '/' &&
+      some(c) when c != ' ' &&
+        c != '\n' &&
+        c != '\t' &&
+        c != '\r' &&
+        c != '>' &&
+        c != '/' &&
         c != '=' => {
         s += str([c]).lower()
         bump(&p)
@@ -527,7 +529,7 @@ pub fn parse(s: str): Element!HtmlErr {
             skip_until(&p, ">")
           }
         }
-        some('?') => skip_until(&p, ">"),
+        some('?') => skip_until(&p, ">")
         some('/') => {
           bump(&p)
           let name = read_name(&p)
