@@ -1,16 +1,38 @@
 /* Linked from every page as /static/site.css?v=<content hash>.
    TRY: edit and save this file: open tabs pick it up at their next refresh, no reload,
    and `auk run --live` doesn't even reload: the new ?v= does it. */
-h1 { font-size: 2.2em; margin: 0 0 .5em; }
-.like { font-size: 1.2em; }
-li { padding: .1em 0; }
-.note { width: 100%; box-sizing: border-box; }
-blockquote { margin: .5em 0; padding-left: 1em; border-left: 3px solid #8886; min-height: 1.5em; }
+h1 { font-size: 2.2em; margin: .2em 0 .4em; }
+.quiet { opacity: .65; font-size: .9em; }
+.small { font-size: .75em; padding: .1em .5em; }
+button.link { background: none; border: none; padding: 0; text-decoration: underline; cursor: pointer; }
 
-/* The ledge board. ok and bad come from the server while an auk is over a ledge. */
-.board { display: flex; gap: .8rem; align-items: stretch; }
-.ledge { flex: 1; min-height: 7.5rem; padding: .4em .6em; border: 1px dashed #8888; border-radius: .6em; }
-.ledge h2 { font-size: .85em; margin: 0 0 .4em; font-weight: 600; }
-.ledge.ok { background: #2a66; border-style: solid; border-color: #2a6; }
-.ledge.bad { background: #d336; border-style: solid; border-color: #d33; }
-.auk { margin: .35em 0; padding: .25em .55em; border-radius: .4em; background: #8882; }
+/* The menu: the server renders it open or closed (it's per visitor). */
+header { display: flex; justify-content: flex-end; }
+.menu { position: relative; }
+.menu ul { position: absolute; right: 0; margin: .3em 0 0; padding: .3em; list-style: none; background: Canvas; border: 1px solid #8886; border-radius: .5em; box-shadow: 0 4px 14px #0003; z-index: 5; }
+.menu li button { width: 100%; text-align: left; border: none; background: none; }
+.menu li button:hover { background: #8883; }
+
+/* Your list */
+.mine { font-size: .85em; margin: .5em 0 1em; }
+.ticks { display: flex; flex-wrap: wrap; gap: .2em 1em; }
+
+/* Tabs switch in the page: splash-hide/splash-show and the class attributes. */
+.tabs { display: flex; gap: .3em; border-bottom: 1px solid #8886; margin-bottom: 1em; }
+.tab { border: none; border-radius: .5em .5em 0 0; background: none; }
+.tab.current { background: #8883; font-weight: 600; }
+
+form { display: flex; flex-wrap: wrap; gap: .4em; align-items: center; margin-bottom: .8em; }
+form .splash-error { flex-basis: 100%; }
+.filter { width: 100%; box-sizing: border-box; margin-bottom: .5em; }
+.recent li { padding: .15em 0; }
+.who { opacity: .65; }
+progress { width: 8em; }
+form:not([splash-progress]) progress { visibility: hidden; }
+
+.old { padding-left: 1.5em; }
+.old li { padding: .35em 0; border-bottom: 1px solid #8882; }
+.when { opacity: .6; font-size: .85em; margin-right: .5em; }
+
+.entry p { margin: .2em 0 .8em 1em; }
+.entry button.open { font-weight: 600; }

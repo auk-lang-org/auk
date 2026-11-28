@@ -1,231 +1,460 @@
-/// A tiny website, built to be edited while it runs:
+/// A seabird log for three colonies, built to be edited while it runs:
 ///
 ///   auk run --live src/main.auk        then open http://localhost:8080
 ///
-/// It counts each page's visitors, and everyone shares a ❤ button, a guestbook, a note anyone can
-/// edit as they type, and an auk of the day. Each browser also has its own ledge board: drag an
-/// auk between the pond, the cliff and the sea.
+/// Everyone shares the log: post a sighting on Skomer and every tab showing Skomer has it at once,
+/// while tabs on Farne or Lunga stay idle (splash topics). Each colony page has tabs that switch
+/// in the page with no trip to the server, a field guide that opens and closes the same way, a
+/// filter that sends as you type (throttled), a log of past years that loads more as you scroll,
+/// and a CSV import with a size limit and a progress bar. Each browser has its own menu and its
+/// own list of species seen.
 /// Supervised tasks share nothing and talk over channels:
-/// - `counter` owns the state everyone shares (a `Stats`);
-/// - `sessions` gives each browser a task of its own, holding what only that visitor sees (a `Mine`);
-/// - `hub` pushes to open pages: after any click or edit, and after each `auk run --live` reload,
-///   every open tab fetches at once (Server-Sent Events);
-/// - `web` serves pages, each connection in a task of its own, asking `counter` and the visitor's
-///   session for their parts of each page.
-/// Pages are `splash` pages: they keep themselves current, so saved edits and other visitors'
-/// clicks show up in open tabs without a reload.
+/// - `colonies` owns the shared log, and each visitor's filter and how far down the log they are;
+/// - `sessions` gives each browser a task of its own, holding its menu and its species list;
+/// - `hub` pushes to open pages, by topic, and remembers recent views so answers can be diffs;
+/// - `web` serves pages, each connection in a task of its own.
 /// See README.md for edits to try and what each one does to the running program.
 
-/// What a request did: a visit to its page, a page refreshing itself (`Look`), or an event.
-enum Act { Visit, Look, Like, Sign(name: str), Note(text: str), Pick(auk: str) }
+/// The colonies, each a page at /c/<name>.
+let COLONIES = ["skomer", "farne", "lunga"]
 
-/// A message to `counter`, answered on `reply` with what the page should show.
-struct Hit { path: str, act: Act, reply: Chan<Shown> }
+/// The birds a sighting can be of.
+let BIRDS = ["puffin", "razorbill", "guillemot", "fulmar", "kittiwake", "shag"]
 
-/// What a page shows.
-/// `names`: the guestbook, newest first, each with its number (its key on the page).
-struct Shown { visits: int, likes: int, names: [(int, str)], note: str, auk: str }
+/// How many rows of the old log a page gets at a time.
+let PAGE = 25
 
-// ---- the counter: owns the state ----
+/// How far back the old log goes (rows).
+let ARCHIVE = 300
 
-/// The counter's state. TRY: add a field (`since: int`) and the counter task alone restarts.
-struct Stats {
-  hits: {str: int},
-  total: int,
-  likes: int,
-  signed: int,
-  names: [(int, str)],
-  note: str,
-  auk: str,
+// ---- the shared log ----
+
+/// One sighting: where, what, how many, who saw it, and the browser that posted it (only that
+/// browser may delete it).
+struct Sighting { id: int, colony: str, bird: str, count: int, who: str, note: str, sid: str }
+
+/// What a visitor has set: their filter, and how many old-log rows each colony page has shown.
+struct Prefs { filter: str, upto: {str: int} }
+
+/// What a request did.
+/// - `Look(fresh)`: show the page; `fresh` for a visit or a move (the old log starts over).
+/// - `Post`, `Remove`, `Import`: change the log. `More`: the old log scrolled to its end.
+/// - `Filter`: the visitor typed in the filter.
+enum Act {
+  Look(fresh: bool),
+  Post(bird: str, count: int, who: str, note: str),
+  Remove(id: int),
+  Import(rows: [(str, int, str)], who: str),
+  More,
+  Filter(text: str),
 }
 
-fn record(s: var Stats, path: str): int {
-  s.hits[path] = (s.hits.get(path) else 0) + 1
-  s.total += 1
-  s.hits[path]
+/// A message to `colonies`, answered on `reply`.
+struct Hit { colony: str, sid: str, act: Act, reply: Chan<Shown> }
+
+/// What a page shows. `recent`: the colony's sightings that match the filter, newest first.
+/// `totals`: sightings per colony (for the home page). `upto`: old-log rows shown so far.
+struct Shown { recent: [Sighting], totals: {str: int}, upto: int, filter: str }
+
+/// The shared state. TRY: add a field (`since: int`, and `since: 0` in `colonies`) and only the
+/// `colonies` task restarts; the sessions, the hub and open pages carry on.
+struct Log { sightings: [Sighting], next: int, prefs: {str: Prefs} }
+
+fn seed(): [Sighting] = [
+  Sighting {
+    id: 3,
+    colony: "skomer",
+    bird: "puffin",
+    count: 40,
+    who: "Ann",
+    note: "on the cliff top",
+    sid: "",
+  },
+  Sighting {
+    id: 2,
+    colony: "farne",
+    bird: "shag",
+    count: 3,
+    who: "Bo",
+    note: "drying wings",
+    sid: "",
+  },
+  Sighting { id: 1, colony: "lunga", bird: "razorbill", count: 12, who: "Cy", note: "", sid: "" },
+]
+
+fn prefs_of(l: Log, sid: str): Prefs = l.prefs.get(sid) else Prefs { filter: "", upto: {} }
+
+fn set_prefs(l: var Log, sid: str, p: Prefs) {
+  if sid == "" { return }
+  // one entry per browser; a crowd of browsers starts the map over rather than grow it forever
+  if l.prefs.len() > 5000 && !l.prefs.contains(sid) { l.prefs = {} }
+  l.prefs[sid] = p
 }
 
-fn apply(s: var Stats, Visit, path: str) { let _ = record(&s, path) }
-fn apply(_: var Stats, Look, _: str) {}
-fn apply(s: var Stats, Like, _: str) { s.likes += 1 }
-fn apply(s: var Stats, Sign(name), _: str) {
-  let n = name.trim()
-  if n != "" {
-    s.signed += 1
-    s.names = ([(s.signed, n)] + s.names).take(8)
+fn with_upto(p: Prefs, colony: str, n: int): Prefs {
+  var upto = p.upto
+  upto[colony] = min(n, ARCHIVE)
+  Prefs { upto, ..p }
+}
+
+fn add(l: var Log, h: Hit, bird: str, count: int, who: str, note: str) {
+  if !BIRDS.contains(bird) || count < 1 { return }
+  let name = if who.trim() == "" { "someone" } else { who.trim() }
+  l.next += 1
+  let s = Sighting {
+    id: l.next,
+    colony: h.colony,
+    bird,
+    count,
+    who: name,
+    note: note.trim(),
+    sid: h.sid,
+  }
+  l.sightings = ([s] + l.sightings).take(500)
+}
+
+fn apply(l: var Log, h: Hit) {
+  let p = prefs_of(l, h.sid)
+  match h.act {
+    Look(fresh) => if fresh { set_prefs(&l, h.sid, with_upto(p, h.colony, PAGE)) }
+    Post(bird, count, who, note) => add(&l, h, bird, count, who, note)
+    Remove(id) => l.sightings = l.sightings.filter(s => !(s.id == id && s.sid == h.sid))
+    Import(rows, who) => for (bird, count, note) in rows { add(&l, h, bird, count, who, note) }
+    More => set_prefs(&l, h.sid, with_upto(p, h.colony, (p.upto.get(h.colony) else PAGE) + PAGE))
+    Filter(text) => set_prefs(&l, h.sid, Prefs { filter: text.trim().lower(), ..p })
   }
 }
-fn apply(s: var Stats, Note(text), _: str) {
-  s.note = if text.len() > 200 { text[0..200] } else { text }
-}
-fn apply(s: var Stats, Pick(auk), _: str) {
-  if AUKS.contains(auk) {
-    s.auk = auk
-  }
+
+fn matches(s: Sighting, filter: str): bool = filter == "" ||
+  s.bird.contains(filter) ||
+  s.note.lower().contains(filter) ||
+  s.who.lower().contains(filter)
+
+fn shown(l: Log, h: Hit): Shown {
+  let p = prefs_of(l, h.sid)
+  var totals: {str: int} = {}
+  for s in l.sightings { totals[s.colony] = (totals.get(s.colony) else 0) + 1 }
+  let recent = l.sightings.filter(s => s.colony == h.colony && matches(s, p.filter)).take(30)
+  Shown { recent, totals, upto: p.upto.get(h.colony) else PAGE, filter: p.filter }
 }
 
-/// The auks to pick from.
-let AUKS = ["razorbill", "puffin", "guillemot", "great auk (gone since 1844)"]
-
-fn counter(hits: Chan<Hit>): ()! {
-  var s = Stats { hits: {}, total: 0, likes: 0, signed: 0, names: [], note: "", auk: AUKS[0] }
+fn colonies(hits: Chan<Hit>): ()! {
+  var l = Log { sightings: seed(), next: 3, prefs: {} }
   for h in hits {
-    apply(&s, h.act, h.path)
-    let visits = s.hits.get(h.path) else 0
-    h.reply.send(Shown { visits, likes: s.likes, names: s.names, note: s.note, auk: s.auk })
+    apply(&l, h)
+    h.reply.send(shown(l, h))
   }
+}
+
+/// Row `i` of a colony's old log: made up, the same every time, so it needs no storage.
+fn archived(colony: str, i: int): str {
+  let k = hash.fnv1a64("{colony}{i}".bytes()) & 0xffffff
+  let bird = BIRDS[k % BIRDS.len()]
+  let count = 1 + k / 7 % 60
+  let year = 2025 - i / 100
+  "<li splash-key=\"a{i}\"><span class=\"when\">{year}, #{100 - i % 100}</span> {count} {bird}</li>"
+}
+
+// ---- reading a CSV import ----
+
+/// The rows of an import: `bird,count,note` per line (the note may be left off). Lines that aren't
+/// a known bird and a positive count are skipped; a header line is one of those.
+fn parse_import(text: str): [(str, int, str)] {
+  var out: [(str, int, str)] = []
+  for line in text.lines() {
+    let cells = line.split(",")
+    if cells.len() < 2 { continue }
+    let bird = cells[0].trim().lower()
+    let count = int.parse(cells[1].trim()) else continue
+    let note = cells[2..cells.len()].join(",").trim()
+    if BIRDS.contains(bird) && count > 0 { out.push((bird, count, note)) }
+  }
+  out
 }
 
 // ---- sessions: what only one visitor sees ----
 
-/// The auks on the ledge board, and the ledges they can sit. Not `AUKS`: that list is the shared
-/// picker, and it includes one that is gone.
-let BIRDS = ["puffin", "razorbill", "guillemot"]
-let LEDGES = ["pond", "cliff", "sea"]
+/// One visitor's own state: is their menu open, and the species they've ticked.
+/// TRY: add a field and only the session tasks restart (menus close, lists empty); the log stays.
+struct Mine { open: bool, seen: [str] }
 
-fn start_places(): {str: str} {
-  var p: {str: str} = {}
-  p["puffin"] = "pond"
-  p["razorbill"] = "cliff"
-  p["guillemot"] = "sea"
-  p
+fn mine_start(): Mine = Mine { open: false, seen: [] }
+
+fn mine_update(m: Mine, splash.Click("menu", _)): Mine = Mine { open: !m.open, ..m }
+fn mine_update(m: Mine, splash.Click("menu-close", _)): Mine = Mine { open: false, ..m }
+fn mine_update(m: Mine, splash.Key("menu-close", _, _)): Mine = Mine { open: false, ..m }
+fn mine_update(m: Mine, splash.Click("go", _)): Mine = Mine { open: false, ..m }
+fn mine_update(m: Mine, splash.Change("seen-" + bird, v)): Mine {
+  let rest = m.seen.filter(b => b != bird)
+  Mine { seen: if v == "" || !BIRDS.contains(bird) { rest } else { rest + [bird] }, ..m }
 }
-
-/// A fresh map. Assigning copies, and this writes only the copy.
-fn put(places: {str: str}, card: str, col: str): {str: str} {
-  var next = places
-  next[card] = col
-  next
-}
-
-/// True when `col` already holds two auks other than the one being dragged.
-fn crowded(places: {str: str}, col: str, card: str): bool {
-  var n = 0
-  for bird in BIRDS {
-    if bird != card && (places.get(bird) else "") == col { n += 1 }
-  }
-  n >= 2
-}
-
-/// A razorbill only sits the cliff. A ledge with two other auks is full.
-fn can_land(places: {str: str}, card: str, col: str): bool {
-  if !BIRDS.contains(card) || !LEDGES.contains(col) { return false }
-  if card == "razorbill" && col != "cliff" { return false }
-  !crowded(places, col, card)
-}
-
-/// One visitor's own state: the click count, where each auk sits, and which ledge a drag is
-/// over. TRY: add a field and only the session tasks restart (each visitor's count and board
-/// start over); the shared counts stay.
-struct Mine { clicks: int, places: {str: str}, over_card: str, over_col: str }
-
-fn mine_start(): Mine = Mine { clicks: 0, places: start_places(), over_card: "", over_col: "" }
-
-/// Drop on a ledge the auk can land on moves it. A red ledge leaves it where it was. Either way
-/// the hover is over.
-fn settle(m: Mine, card: str, col: str): Mine {
-  let places = if can_land(m.places, card, col) { put(m.places, card, col) } else { m.places }
-  Mine { places, over_card: "", over_col: "", ..m }
-}
-
-fn mine_update(m: Mine, splash.Click("mine", _)): Mine = Mine { clicks: m.clicks + 1, ..m }
-fn mine_update(m: Mine, splash.Enter("place", card, col)): Mine = Mine { over_card: card, over_col: col, ..m }
-fn mine_update(m: Mine, splash.Leave("place", card, col)): Mine =
-  if m.over_card == card && m.over_col == col { Mine { over_card: "", over_col: "", ..m } } else { m }
-fn mine_update(m: Mine, splash.Drop("place", card, col)): Mine = settle(m, card, col)
 fn mine_update(m: Mine, _: splash.Event): Mine = m
 
-/// `ledge`, or `ledge ok` / `ledge bad` while `col` is the one under the pointer.
-fn ledge_class(m: Mine, col: str): str {
-  if m.over_col != col || m.over_card == "" { return "ledge" }
-  if can_land(m.places, m.over_card, col) { "ledge ok" } else { "ledge bad" }
+/// The menu: closed, a button; open, the colonies too. Only an open menu listens for clicks
+/// elsewhere (`splash-click-away`) and for Escape (`splash-window-keydown`).
+fn menu(m: Mine): str {
+  if !m.open {
+    return "<div class=\"menu\"><button splash-click=\"menu\" aria-expanded=\"false\">Colonies ▾</button></div>"
+  }
+  let items = (["/"] + COLONIES.map(c => "/c/{c}")).map(path => {
+    let label = if path == "/" { "all colonies" } else { title(path[3..path.len()]) }
+    "<li><button splash-click=\"go\" splash-value=\"{path}\">{label}</button></li>"
+  })
+  """
+  <div class="menu" splash-click-away="menu-close">
+    <button splash-click="menu" aria-expanded="true">Colonies ▴</button>
+    <ul>{items.join("")}</ul>
+    <div splash-window-keydown="menu-close" splash-keys="Escape"></div>
+  </div>
+  """
 }
 
-fn bird(id: str): str =
-  "<article class=\"auk\" splash-key=\"{id}\" splash-drag=\"auk\" splash-value=\"{id}\">{splash.escape(id)}</article>"
-
-fn birds_in(places: {str: str}, col: str): str =
-  BIRDS.filter(b => (places.get(b) else "") == col).map(b => bird(b)).join("")
-
-fn ledge(m: Mine, col: str): str = """
-  <section class="{ledge_class(m, col)}" splash-key="{col}" splash-drop="place" splash-value="{col}">
-    <h2>{splash.escape(col)}</h2>
-    {birds_in(m.places, col)}
-  </section>
-  """
+fn tick(m: Mine, bird: str): str {
+  let on = if m.seen.contains(bird) { " checked" } else { "" }
+  "<label><input type=\"checkbox\" splash-change=\"seen-{bird}\" value=\"yes\"{on}> {bird}</label>"
+}
 
 fn mine_view(m: Mine): str = """
-  <p><button splash-click="mine">just for me</button>
-  You've clicked it <b>{m.clicks}</b> time(s). Only this browser sees that.</p>
-  <p>Drag an auk onto a ledge. It turns green when the auk can land, red when it can't.
-  Only a drop moves it, and only this browser sees the board.</p>
-  <div class="board">{LEDGES.map(col => ledge(m, col)).join("")}</div>
+  <header>{menu(m)}</header>
+  <aside class="mine">
+    <b>Your list</b> ({m.seen.len()} of {BIRDS.len()}, only this browser sees it)
+    <div class="ticks">{BIRDS.map(b => tick(m, b)).join("")}</div>
+  </aside>
   """
 
 fn sessions(s: splash.Sessions): ()! =
   splash.run_sessions(s, mine_start, mine_update, mine_view, 1000)
 
-// ---- the web server: stateless ----
+// ---- pages ----
+
+fn title(c: str): str = if c == "" { c } else { "{c[0].upper()}{c[1..c.len()]}" }
+
+/// The colony at `path` (`/c/skomer`), if it is one.
+fn colony_of(path: str): str? {
+  let c = path.strip_prefix("/c/")?
+  if COLONIES.contains(c) { some(c) } else { none }
+}
+
+/// The post form's errors: field to message.
+fn check(fields: {str: str}): {str: str} {
+  var errs: {str: str} = {}
+  match int.parse((fields.get("count") else "").trim()) {
+    ok(n) => if n < 1 || n > 10000 { errs["count"] = "Between 1 and 10,000, please" }
+    err(_) => errs["count"] = "A number, please"
+  }
+  if !BIRDS.contains(fields.get("bird") else "") { errs["bird"] = "Pick a bird" }
+  errs
+}
+
+fn sighting(s: Sighting, sid: str): str {
+  let note = if s.note == "" { "" } else { " — {splash.escape(s.note)}" }
+  let delete = if s.sid != "" && s.sid == sid {
+    " <button class=\"small\" splash-click=\"delete\" splash-value=\"{s.id}\" splash-confirm=\"Delete this sighting?\">delete</button>"
+  } else {
+    ""
+  }
+  "<li splash-key=\"s{s.id}\"><b>{s.count} {s.bird}</b>{note} <span class=\"who\">({splash.escape(s.who)})</span>{delete}</li>"
+}
+
+fn option(b: str, chosen: str): str {
+  let sel = if b == chosen { " selected" } else { "" }
+  "<option{sel}>{b}</option>"
+}
+
+/// The guide's entries: a button that shows or hides its text, in the page.
+fn guide(bird: str, text: str): str = """
+  <div class="entry">
+    <button class="link" splash-toggle="#guide-{bird}" splash-toggle-class="open">{bird}</button>
+    <p id="guide-{bird}" hidden>{text}</p>
+  </div>
+  """
+
+fn tab(id: str, label: str, first: bool): str {
+  let cls = if first { "tab current" } else { "tab" }
+  "<button class=\"{cls}\" splash-hide=\".panel\" splash-show=\"#{id}\" splash-remove-class=\"current on .tab\" splash-add-class=\"current\">{label}</button>"
+}
+
+/// A colony's page. `rows` is the stretch of the old log this answer sends: all of it on a visit,
+/// just the newest page after that (the list is `splash-update="append"`, so the page keeps the
+/// rest). TRY: change the text, or a guide entry, and save: open tabs update, the log stays.
+fn colony_view(
+  c: str,
+  s: Shown,
+  mine: str,
+  sid: str,
+  rows: (int, int),
+  errs: {str: str},
+  draft: {str: str},
+): str {
+  let (from, upto) = rows
+  let recent = if s.recent.len() == 0 {
+    "<p class=\"quiet\">Nothing yet{if s.filter == "" { "" } else { " matching that" }}.</p>"
+  } else {
+    "<ul class=\"recent\">{s.recent.map(x => sighting(x, sid)).join("")}</ul>"
+  }
+  let more = if upto >= ARCHIVE { "<p class=\"quiet\">That's the whole log.</p>" } else { "" }
+  """
+  {mine}
+  <h1>{title(c)}</h1>
+  <nav class="tabs">{tab("now", "Just now", true)}{tab("log", "Old log", false)}{tab("guide", "Field guide", false)}</nav>
+
+  <section id="now" class="panel">
+    <form splash-submit="post" splash-validate="post" autocomplete="off">
+      <select name="bird"{splash.invalid(errs, "bird")}><option value="">bird…</option>{BIRDS.map(b => option(b, draft.get("bird") else "")).join("")}</select>
+      <input name="count" inputmode="numeric" placeholder="how many" size="8"{splash.invalid(errs, "count")}>
+      <input name="who" placeholder="your name" size="10">
+      <input name="note" placeholder="note">
+      <button splash-disable-with="Posting…">post</button>
+      {splash.error_for(errs, "bird")}{splash.error_for(errs, "count")}
+    </form>
+    <input class="filter" splash-input="filter" splash-throttle="300" value="{splash.escape(s.filter)}" placeholder="filter: a bird, a name, a word">
+    {recent}
+    <details>
+      <summary>Import a CSV</summary>
+      <form splash-submit="import" splash-max-size="20KB">
+        <p class="quiet">Lines of <code>bird,count,note</code>, 20 KB at most.</p>
+        <input type="file" name="file" accept=".csv,.txt">
+        <input name="who" placeholder="your name" size="10">
+        <progress splash-progress max="100" value="0"></progress>
+        <button splash-disable-with="Importing…">import</button>
+      </form>
+    </details>
+  </section>
+
+  <section id="log" class="panel" hidden>
+    <p class="quiet">Counts from past years. Scroll: more load as you reach the end.</p>
+    <ol class="old" splash-key="log-{c}" splash-update="append" splash-viewport-bottom="more">{(from..upto).map(i => archived(c, i)).join("")}</ol>
+    {more}
+  </section>
+
+  <section id="guide" class="panel" hidden>
+    {guide("puffin", "Small, upright, a bill striped red, yellow and grey in summer. Nests in burrows.")}
+    {guide("razorbill", "Black and white, a thick blunt bill with a white line. Nests on ledges.")}
+    {guide("guillemot", "Brown-black above, a thin pointed bill. Stands shoulder to shoulder on ledges.")}
+    {guide("fulmar", "Gull-like but stiff-winged, a tube on its bill. Spits oil at visitors.")}
+    {guide("kittiwake", "A small gull with black legs and wingtips 'dipped in ink'. Calls its name.")}
+    {guide("shag", "Dark, glossy green, a crest in spring. Holds its wings out to dry.")}
+  </section>
+  """
+}
+
+/// The home page: every colony, with how many sightings it has.
+fn home_view(s: Shown, mine: str): str = """
+  {mine}
+  <h1>🐧 Seabird log</h1>
+  <p>Three colonies. Post what you see; everyone watching that colony sees it at once.</p>
+  <ul class="colonies" splash-nav>{COLONIES.map(c => "<li><a href=\"/c/{c}\">{title(c)}</a> <span class=\"quiet\">{s.totals.get(c) else 0} sighting(s)</span></li>").join("")}</ul>
+  <p class="quiet"><a href="/boom">/boom</a> crashes its request, and only its own connection.</p>
+  """
 
 /// The site's colors, on top of splash's defaults (the rest is in static/site.css). TRY: change a
 /// color and save: open tabs restyle without a reload.
 let CSS = splash.BASE_CSS + r"""
-  body { background: #fdf6e3; color: #333; }
-  @media (prefers-color-scheme: dark) { body { background: #1d2021; color: #ebdbb2; } }
+  body { background: #f4f7f6; color: #233; }
+  @media (prefers-color-scheme: dark) { body { background: #172021; color: #dde6e4; } }
   """
+
+/// How every page looks. Each colony page is about its own topic, so a post on Skomer wakes only
+/// the tabs showing Skomer (and the home page, which is about every colony: no topic).
+fn look(hub: splash.Hub, log: splash.Log, site_css: str, colony: str?): splash.Page {
+  let p = splash
+    .titled(
+      match colony {
+        some(c) => "{title(c)} · seabird log"
+        none => "seabird log"
+      },
+    )
+    .with_css(CSS)
+    .with_link(splash.asset("site.css", site_css))
+    .with_hub(hub)
+    .with_log(log)
+  match colony {
+    some(c) => p.with_topic("colony:{c}")
+    none => p
+  }
+}
+
+/// What `req` did, on colony `c`.
+fn act(req: http.server.Req): Act = match splash.event(req) {
+  some(splash.Submit("post", fs)) => if check(fs).len() > 0 {
+    Look(false)
+  } else {
+    Post(
+      fs.get("bird") else "",
+      int.parse((fs.get("count") else "").trim()) else 0,
+      fs.get("who") else "",
+      fs.get("note") else "",
+    )
+  }
+  some(splash.Click("delete", id)) => Remove(int.parse(id) else 0)
+  some(splash.Submit("import", fs)) => if splash.oversize(fs, "file", 20_000).len() > 0 {
+    Look(false)
+  } else {
+    Import(imported(fs), fs.get("who") else "")
+  }
+  some(splash.Bottom("more", _)) => More
+  some(splash.Input("filter", text)) => Filter(text)
+  some(_) => Look(false)
+  none => Look(splash.is_visit(req))
+}
+
+fn imported(fs: {str: str}): [(str, int, str)] = match splash.upload(fs, "file") {
+  some(f) => parse_import(str.from_utf8(f.bytes) else "")
+  none => []
+}
+
+/// The tasks and channels a request needs.
+struct Site { hits: Chan<Hit>, mine: splash.Sessions, hub: splash.Hub, log: splash.Log }
+
+/// The answer to a page request (`static/site.css`'s text passed in, so this needs no `fs`).
+fn respond(req: http.server.Req, site: Site, site_css: str): http.Resp {
+  let ev = splash.event(req)
+  let mine = splash.ask(site.mine, req)
+  match ev {
+    some(splash.Click("go", to)) => if to == "/" || colony_of(to) is some(_) {
+      return splash.redirect(req, to)
+    }
+    _ => {}
+  }
+  let colony = colony_of(req.path)
+  if colony is none && req.path != "/" {
+    return http.server.html(404, "<h1>No such page</h1><p><a href=\"/\">home</a></p>")
+  }
+  let c = colony else ""
+  let sid = splash.session_id(req) else ""
+  let reply: Chan<Shown> = chan()
+  site.hits.send(Hit { colony: c, sid, act: act(req), reply })
+  let s = reply.recv() else Shown { recent: [], totals: {}, upto: PAGE, filter: "" }
+  let (errs, draft) = match ev {
+    some(splash.Validate("post", fs)) => (check(fs), fs)
+    some(splash.Submit("post", fs)) => (check(fs), fs)
+    _ => ({}, {})
+  }
+  // a visit (or a move) sends the whole old log so far; anything else only the newest page
+  let from = if splash.is_visit(req) { 0 } else { max(0, s.upto - PAGE) }
+  let view = match colony {
+    some(c) => colony_view(c, s, mine, sid, (from, s.upto), errs, draft)
+    none => home_view(s, mine)
+  }
+  let resp = splash.answer(req, look(site.hub, site.log, site_css, colony), view)
+  match ev {
+    some(splash.Submit("post", fs)) when errs.len() == 0 =>
+      splash.flash(resp, "Logged: {fs.get("count") else ""} {fs.get("bird") else ""}")
+    some(splash.Click("delete", _)) => splash.flash(resp, "Deleted")
+    some(splash.Submit("import", fs)) => if splash.oversize(fs, "file", 20_000).len() > 0 {
+      splash.flash(resp, "That file is over 20 KB")
+    } else {
+      splash.flash(resp, "Imported {imported(fs).len()} sighting(s)")
+    }
+    _ => resp
+  }
+}
 
 /// A file of `static/`, or none.
 fn read_static(name: str): str? uses fs = match fs.read("static/{name}") {
   ok(text) => some(text)
   err(_) => none
 }
-
-/// How every page looks: read on each request, so an edit to static/site.css shows up live.
-fn look(hub: splash.Hub, log: splash.Log): splash.Page uses fs = splash
-  .titled("live-site")
-  .with_css(CSS)
-  .with_link(splash.asset("site.css", read_static("site.css") else ""))
-  .with_hub(hub)
-  .with_log(log)
-
-/// The live part of the page. TRY: change the text or the colors and save: open tabs update,
-/// the counts stay.
-fn view(path: str, s: Shown, mine: str): str = """
-  <h1>🦆 Hello from Auk</h1>
-  <p>You are visitor <b>{s.visits}</b> of <code>{splash.escape(path)}</code>.</p>
-  <p><button class="like" splash-click="like">❤ {s.likes}</button></p>
-  {mine}
-  <form splash-submit="sign">
-    <input name="name" placeholder="your name" autocomplete="off">
-    <button>sign the guestbook</button>
-  </form>
-  <ul>{s.names.map((k, n) => "<li splash-key=\"{k}\">{splash.escape(n)}</li>").join("")}</ul>
-  <p>A note anyone can edit (other tabs see it as you type):</p>
-  <input class="note" splash-input="note" value="{splash.escape(s.note)}" placeholder="say something" autocomplete="off">
-  <blockquote>{splash.escape(s.note)}</blockquote>
-  <p>Auk of the day:
-    <select splash-change="auk">{AUKS.map(d => option(d, s.auk)).join("")}</select>
-  </p>
-  <nav splash-nav><a href="/">home</a> · <a href="/pond">pond</a> · <a href="/boom" splash-nav="off">boom</a></nav>
-  """
-
-fn option(d: str, chosen: str): str {
-  let sel = if d == chosen { " selected" } else { "" }
-  "<option{sel}>{splash.escape(d)}</option>"
-}
-
-/// What `req` did.
-fn act(req: http.server.Req): Act = match splash.event(req) {
-  some(splash.Click("like", _)) => Like
-  some(splash.Submit("sign", fields)) => Sign(fields.get("name") else "")
-  some(splash.Input("note", text)) => Note(text)
-  some(splash.Change("auk", d)) => Pick(d)
-  some(_) => Look
-  none => if splash.is_poll(req) { Look } else { Visit }
-}
-
-/// The tasks and channels a request needs.
-struct Site { hits: Chan<Hit>, mine: splash.Sessions, hub: splash.Hub, log: splash.Log }
 
 fn handle(req: http.server.Req, site: Site): http.server.Reply uses fs {
   match splash.stream(req, site.hub) {
@@ -241,24 +470,13 @@ fn handle(req: http.server.Req, site: Site): http.server.Reply uses fs {
     let xs: [int] = []
     let _ = xs[1]
   }
-  let reply: Chan<Shown> = chan()
-  site.hits.send(Hit { path: req.path, act: act(req), reply })
-  let shown = reply.recv() else Shown { visits: 0, likes: 0, names: [], note: "", auk: "" }
-  let page = view(req.path, shown, splash.ask(site.mine, req))
-  let resp = splash.answer(req, look(site.hub, site.log), page)
-  match splash.event(req) {
-    some(splash.Submit("sign", fields)) when (fields.get("name") else "").trim() != "" =>
-      http.server.Whole(splash.flash(resp, "Thanks for signing!"))
-    _ => http.server.Whole(resp)
-  }
+  http.server.Whole(respond(req, site, read_static("site.css") else ""))
 }
 
 fn web(site: Site, port: int): ()! uses net, fs {
   eprint("listening on http://localhost:{port}")
   await http.server.serve_live("", port, req => handle(req, site))
 }
-
-// ---- main: starts the tree ----
 
 fn main(): int! uses net, time, env, fs {
   let port = int.parse(env.get("PORT") else "8080") else 8080
@@ -272,7 +490,7 @@ fn main(): int! uses net, time, env, fs {
     log,
   }
   let kids = [
-    sup.child("counter", () => counter(site.hits)),
+    sup.child("colonies", () => colonies(site.hits)),
     sup.child("sessions", () => sessions(site.mine)),
     sup.child("hub", () => splash.run_hub(site.hub)),
     sup.child("web", () => web(site, port)),
@@ -281,47 +499,67 @@ fn main(): int! uses net, time, env, fs {
   0
 }
 
-/// The html of one ledge, from its `splash-value` through the end of that section.
-fn ledge_html(html: str, col: str): str {
-  let mark = "splash-value=\"{col}\""
-  let i = html.find(mark) else return ""
-  let rest = html[i + mark.len()..html.len()]
-  let j = rest.find("</section>") else return rest
-  rest[0..j]
+// ---- tests ----
+
+test "a CSV import keeps the rows that name a bird and a count" {
+  let rows = parse_import("bird,count,note\npuffin, 12, on the cliff, by the hut\nshag,x\nowl,3\nfulmar,2")
+  assert rows == [("puffin", 12, "on the cliff, by the hut"), ("fulmar", 2, "")]
 }
 
-test "an auk lands on a green ledge and stays off a red one" {
-  let m = mine_start()
-  let page = mine_view(m)
-  assert page.contains("splash-drag=\"auk\"") && page.contains("splash-drop=\"place\"")
-  assert ledge_html(page, "pond").contains("puffin")
-  assert ledge_html(page, "cliff").contains("razorbill")
-  assert ledge_html(page, "sea").contains("guillemot")
+test "the post form wants a bird and a sensible count" {
+  assert check({"bird": "puffin", "count": "3"}) == {}
+  assert check({"bird": "owl", "count": "0"}).len() == 2
+  assert check({"bird": "shag", "count": "lots"}) == {"count": "A number, please"}
+}
 
-  let over = mine_update(m, splash.Enter("place", "puffin", "sea"))
-  assert over.over_card == "puffin" && over.over_col == "sea"
-  assert can_land(over.places, "puffin", "sea")
-  assert mine_view(over).contains("ledge ok")
-  let stale = mine_update(over, splash.Leave("place", "puffin", "pond"))
-  assert stale.over_col == "sea"
-  let left = mine_update(over, splash.Leave("place", "puffin", "sea"))
-  assert left.over_card == "" && (left.places.get("puffin") else "") == "pond"
+test "the old log is the same every time, and pages through" {
+  assert archived("skomer", 7) == archived("skomer", 7)
+  assert archived("skomer", 7).starts_with("<li splash-key=\"a7\">")
+}
 
-  let moved = mine_update(m, splash.Drop("place", "puffin", "sea"))
-  assert (moved.places.get("puffin") else "") == "sea" && moved.over_card == ""
-  assert (m.places.get("puffin") else "") == "pond"
-  let moved_page = mine_view(moved)
-  assert ledge_html(moved_page, "sea").contains("puffin")
-  assert !ledge_html(moved_page, "pond").contains("puffin")
+async fn colonies_task(hits: Chan<Hit>): ()! = colonies(hits)
+async fn sessions_task(s: splash.Sessions): ()! = sessions(s)
 
-  let no = mine_update(m, splash.Drop("place", "razorbill", "pond"))
-  assert (no.places.get("razorbill") else "") == "cliff"
-  assert mine_view(mine_update(m, splash.Enter("place", "razorbill", "pond"))).contains("ledge bad")
-
-  let m1 = mine_update(m, splash.Drop("place", "puffin", "cliff"))
-  assert !can_land(m1.places, "guillemot", "cliff")
-  let crowded = mine_update(m1, splash.Enter("place", "guillemot", "cliff"))
-  assert mine_view(crowded).contains("ledge bad")
-  let stayed = mine_update(m1, splash.Drop("place", "guillemot", "cliff"))
-  assert (stayed.places.get("guillemot") else "") == "sea"
+test "a visitor posts, filters, scrolls and opens the menu, as a page would" {
+  let hits: Chan<Hit> = chan()
+  let site = Site { hits, mine: splash.sessions(), hub: splash.hub(), log: splash.Quiet }
+  let a = colonies_task(hits)
+  let b = sessions_task(site.mine)
+  var me = splash.browser(req => respond(req, site, ""))
+  let _ = me.open("/c/skomer")
+  assert me.text("h1") == "Skomer"
+  assert me.find("ol.old li").len() == PAGE
+  // a bad count is caught as you type, and on submit
+  let _ = me.fill("form[splash-submit=post] input[name=count]", "lots")?
+  assert me.find(".splash-error", "A number, please").len() == 1
+  let _ = me.submit("form[splash-submit=post]", {"bird": "puffin", "count": "7", "who": "Dee"})?
+  assert me.flash == "Logged: 7 puffin"
+  assert me.find("ul.recent li", "7 puffin").len() == 1
+  // only the poster gets a delete button
+  var you = splash.browser(req => respond(req, site, "")).with_session("someone-else")
+  let _ = you.open("/c/skomer")
+  assert you.find("ul.recent li", "7 puffin").len() == 1 && !you.has("button[splash-click=delete]")
+  let _ = me.click("ul.recent li button", "delete")?
+  assert me.find("ul.recent li", "7 puffin").len() == 0
+  // the filter, and the old log's next page
+  let _ = me.fill("input.filter", "PUFF")?
+  assert me.find("ul.recent li").all(e => html.text(e).contains("puffin"))
+  let _ = me.scroll_to_end("ol.old")?
+  let rows = me.find("ol.old li")
+  assert rows.len() == PAGE && html.attr(rows[0], "splash-key") == some("a{PAGE}")
+  // the menu: open, Escape closes it, a colony button moves there
+  let _ = me.click("button", "Colonies")?
+  assert me.has(".menu[splash-click-away]")
+  let _ = me.press("Escape")
+  assert !me.has(".menu ul")
+  let _ = me.click("button", "Colonies")?
+  let _ = me.click(".menu button", "Lunga")?
+  assert me.url == "/c/lunga" && me.text("h1") == "Lunga" && !me.has(".menu ul")
+  // your list is yours
+  let _ = me.click("input[splash-change=seen-shag]")?
+  assert me.text("aside.mine").contains("(1 of 6")
+  hits.close()
+  b.cancel()
+  let _ = await any [a]
+  let _ = await any [b]
 }

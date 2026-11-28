@@ -1,9 +1,11 @@
 [package]
 name = "live_site"
-version = "0.1.0"
+version = "0.2.0"
 effects = ["net", "time", "env", "fs"]
 
 [deps]
+hash = "^0.1"
+html = "^0.1"
 http = "^0.1"
 sup = "^0.1"
-splash = "^0.8"
+splash = "^0.9"

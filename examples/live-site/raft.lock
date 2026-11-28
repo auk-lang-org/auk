@@ -15,6 +15,13 @@ effects = []
 checksum = "sha256:854d92d62cec15263ea6d5ef2d072a04f2a24bdf3ae7be773edd6ac9e587bdeb"
 
 [[package]]
+name = "html"
+version = "0.1.0"
+source = "registry"
+effects = []
+checksum = "sha256:dfb95dd0a57756b48d6c034cc10e2f896e2f3d9196cb287d530785b6ac22f598"
+
+[[package]]
 name = "http"
 version = "0.1.4"
 source = "registry"
@@ -30,10 +37,10 @@ checksum = "sha256:b343ac526901f9843afe44d853e5722fc0a4748a8b67d1ec50ea62058a004
 
 [[package]]
 name = "splash"
-version = "0.8.2"
+version = "0.9.0"
 source = "registry"
 effects = ["net"]
-checksum = "sha256:4bb62ea56218f3bec8281ad5c2b08b227e557cc98160fb9a4810fb1e670ff7ad"
+checksum = "sha256:176b0829c2de13aae6b6ee286a108fb895a47ed353017cdeb61a08f04d08a2a5"
 
 [[package]]
 name = "sup"
