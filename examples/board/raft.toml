@@ -7,4 +7,4 @@ effects = ["net", "time", "env", "fs"]
 html = "^0.1"
 http = "^0.1"
 sup = "^0.1"
-splash = "^0.9"
+splash = "^0.10"

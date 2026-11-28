@@ -7,7 +7,8 @@ answer updates the page at once. Links move between pages without a reload. Ther
 reloading page, and the page is patched node by node, so focus, half-typed input and the scroll
 position all survive updates.
 
-**Effects:** `net` (for `serve`). Depends on `http`, `html`, `url`, `hash` and `encoding`.
+**Effects:** `net` (for `serve`). Depends on `http` (0.1.6 or later), `html`, `url`, `hash` and
+`encoding`.
 
 ```auk
 fn view(): str uses time = "<h1>It is {time.now()} ms</h1>"
@@ -31,12 +32,17 @@ Mark elements in your view, and handle what comes back:
 <select splash-change="sort"><option>new</option><option>old</option></select>
 <input type="checkbox" splash-change="done" value="7">      <!-- "7" when checked, "" when not -->
 <input splash-blur="nick">                                  <!-- when it loses focus -->
+<input splash-focus="nick">                                 <!-- when it gets focus -->
+<input splash-input="q" splash-debounce="blur">             <!-- typed text, sent once it loses focus -->
 <input splash-keydown="todo" splash-keys="Enter Escape">    <!-- only these keys (all, without splash-keys) -->
+<input splash-keyup="chord" splash-keys="Shift">            <!-- a key coming up -->
 <article splash-key="CSC380" splash-drag="course" splash-value="CSC380">CSC 380</article>
 <section splash-key="q3" splash-drop="term" splash-value="3"></section>
 <div splash-window-keydown="close" splash-keys="Escape"></div> <!-- a key anywhere on the page -->
 <ul class="menu" splash-click-away="close">…</ul>           <!-- a click anywhere outside it -->
 <ul splash-viewport-bottom="more">…</ul>                     <!-- its end scrolled into view -->
+<ul splash-viewport-top="older">…</ul>                       <!-- its start scrolled into view -->
+<div splash-window-focus="back" splash-window-blur="away"></div> <!-- the window got or lost focus -->
 ```
 
 ```auk
@@ -51,6 +57,9 @@ fn handle(req: http.server.Req): http.Resp {
     some(splash.Drop("term", course, term)) => terms.send(Place(course, term))
     some(splash.Key("close", "Escape", _)) => menu.send(Close)
     some(splash.Bottom("more", _)) => feed.send(NextPage)
+    some(splash.Top("older", _)) => chat.send(Older)
+    some(splash.Focus("nick", _)) => typing.send(Started)
+    some(splash.KeyUp("chord", key, _)) => keys.send(Up(key))
     some(_) => {}
     none => if splash.is_visit(req) { count_a_visit() }
   }
@@ -59,7 +68,9 @@ fn handle(req: http.server.Req): http.Resp {
 ```
 
 Add `http` to your own `[deps]` too, so you can name `http.server.Req`. A dependency's types aren't
-visible to its users.
+visible to its users. Calls on a response read either way: `splash.flash(resp, "Saved")`, or
+`resp.flash("Saved")` (auk 1.0.2 and later, where a dot call also finds functions of your direct
+dependencies).
 
 While an event is waiting on the server, the element that sent it (button, form, select) has the
 class `splash-loading` and `aria-busy="true"`. Clicks and submits on a busy element are ignored, so
@@ -115,6 +126,34 @@ Tabs, menus and accordions don't need a round trip. These attributes act on a cl
   know goes in an event.
 - `BASE_CSS` makes `[hidden]` always hidden, even where your CSS sets `display`.
 - An element can have these and `splash-click` too: the page changes first, then the event is sent.
+
+A few more, for dialogs and for your own scripts:
+
+```html
+<button splash-show="#dialog" splash-focus-on="#dialog input">rename</button>
+<div id="dialog" hidden splash-transition="fade" splash-focus-wrap>…</div>
+
+<button splash-set-attr="aria-expanded=true on #menu-button">…</button>
+<button splash-remove-attr="disabled on #send">…</button>
+<button splash-dispatch="copy on #code" splash-value="npm i">copy</button>
+<p splash-mounted="appeared" splash-removed="gone">…</p>
+```
+
+- **`splash-transition="name"`** animates an element as it appears and goes: `name-in` while it's
+  shown (by `splash-show` or `splash-toggle`, or added by a patch) and `name-out` while it's hidden
+  or removed, for as long as its CSS animation or transition runs. A removed element fades as a copy
+  where it was, so the patch doesn't wait. `BASE_CSS` has `fade` and `slide` (and respects
+  `prefers-reduced-motion`); write `name-in`/`name-out` for your own.
+- **`splash-focus-on="selector"`** moves focus there on a click (`""` for the element itself).
+- **`splash-focus-wrap`** keeps Tab and Shift+Tab inside the element while focus is in it (a dialog),
+  and takes focus when `splash-show` shows it.
+- **`splash-set-attr="name=value on selector"`** and **`splash-remove-attr="name on selector"`** set
+  or remove an attribute. Like the class attributes, what they set is the page's until the next
+  click changes it.
+- **`splash-dispatch="event on selector"`** fires a DOM event (it bubbles, `detail` is the
+  element's `splash-value`) for your own scripts.
+- **`splash-mounted="event"`** fires a DOM event on the element when it appears (at load or in a
+  patch), and **`splash-removed="event"`** just before a patch takes it away.
 
 **Security.** Other sites can't send events on a visitor's behalf. Every event must carry the
 `x-splash` header: a cross-site form can't set it, and a cross-site `fetch` with it needs a CORS
@@ -187,6 +226,18 @@ some(splash.Submit("new", fields)) => return splash.redirect(req, "/items/{save(
 
 The page moves there as if a link had been followed. A plain request (no script) gets a `303`.
 
+**Changing the URL without moving.** `patch(req, resp, to)` keeps the page where it is and only
+changes its URL (LiveView's `push_patch`): the view in `resp` is what the page shows, a history
+entry is pushed, and later requests go to `to`. So filters, sorting and paging can live in the URL,
+to be shared and bookmarked, with the handler reading `req.query` as usual:
+
+```auk
+some(splash.Change("sort", by)) => return splash.patch(req, splash.answer(req, look, view(by)), "/items?sort={by}")
+```
+
+`patch_replace` replaces the current history entry instead (a search box whose every keystroke
+shouldn't be a Back step), and a link inside `splash-nav="replace"` moves without adding one.
+
 ## Forms: validation and errors
 
 `splash-validate="name"` on a form sends `Validate(name, fields)` as the user types (250 ms after a
@@ -213,6 +264,20 @@ the patch, so errors come and go around them.
 A submitted form is cleared once the server answers, unless the new view marks one of its fields
 invalid: then what was typed stays, to be fixed. If the server can't be reached, it stays too.
 
+**Only the fields the user has been at.** A `Validate` carries the names of the fields the user has
+typed in or left (`fields[splash.USED]`). `used(fields, "email")` asks about one, and
+`shown(errs, fields)` keeps only their errors, so a half-filled form doesn't complain about the
+fields below. After a `Submit`, every field counts:
+
+```auk
+some(splash.Validate("join", fs)) => errs = splash.shown(errors(fs), fs)
+```
+
+**After a restart.** When the server comes back after being unreachable (it restarted, and its
+state with it), every `splash-validate` form with something typed in sends it again, so the new
+server's view catches up with the page. `splash-recover="name"` on any form does the same for a
+form without validation, sending `Validate(name, fields)`.
+
 **Flash messages.** `flash(resp, msg)` shows a short message (a toast, `.splash-flash`) on the page
 the response reaches, once:
 
@@ -220,9 +285,14 @@ the response reaches, once:
 let resp = splash.answer(req, look, view)
 match splash.event(req) {
   some(splash.Submit("save", _)) => splash.flash(resp, "Saved ✓")
+  some(splash.Click("delete", _)) => splash.flash(resp, "error", "That one is still in use")
   _ => resp
 }
 ```
+
+`flash(resp, kind, msg)` gives the message a kind: the toast also has the class
+`splash-flash-<kind>`, and `BASE_CSS` colors `success`, `warning` and `error`. An `error` is
+announced at once (`role="alert"`).
 
 It works on a `redirect` too: the message shows on the page moved to. Messages appear in a live
 region (`#splash-flash`, `role="status"`, `aria-live="polite"`) that's on the page from the start, so
@@ -264,13 +334,51 @@ field, max)` names the files over `max` bytes without decoding them:
 
 ```auk
 some(splash.Submit("photo", fields)) => if splash.oversize(fields, "pic", 5_000_000).len() > 0 {
-  return splash.answer(req, look, view).flash("That photo is too big")
+  return splash.flash(splash.answer(req, look, view), "error", "That photo is too big")
 }
 ```
 
 **Progress.** While a form's files upload, the form has `splash-progress="0"` to `"100"`, and every
 `<progress splash-progress>` inside it shows the same. Both go back to what the server sends once
 the answer is in.
+
+**Large files: sent ahead.** With `splash-upload-url` (on the file field or the form), each file
+goes to that URL first, as raw bytes in a request of its own (no base64), and the form's `Submit`
+carries what the URL answered for each file instead of the bytes. With `splash-chunk="5MB"` a file
+goes in pieces of that size, so it can be larger than a request may be. Your upload handler gets
+each piece with `chunk(req)`, appends it, and answers the last one with a reference (an id, a URL)
+that `refs(fields, field)` gives back in the `Submit`:
+
+```html
+<form splash-submit="video" splash-upload-url="/uploads" splash-chunk="5MB">
+  <input type="file" name="clip" accept="video/*">
+  <progress splash-progress></progress>
+  <button splash-upload-cancel type="button">cancel</button> <button>send</button>
+</form>
+```
+
+```auk
+match splash.chunk(req) {                         // before routing pages
+  some(c) => {
+    append_file("uploads/{c.id}", c.bytes)       // your own storage, `uses fs`
+    return http.server.text(200, if splash.last(c) { c.id } else { "" })
+  }
+  none => {}
+}
+// later: some(splash.Submit("video", fs)) => for id in splash.refs(fs, "clip") { … }
+```
+
+- A piece carries the upload's id (one per file), the file's name, type and size, and its offset.
+  Like events, pieces must come from this site (`x-splash: upload`, and the same `Origin`).
+- An upload URL on another site (a presigned URL to object storage) gets one plain `PUT` of the
+  file, with no splash headers, and the form carries the URL it ended up at (without its query).
+  Redirect your own upload URL to a presigned one to keep the address of the bucket off the page.
+- **Cancel.** A `splash-upload-cancel` button in the form stops the upload; nothing is sent.
+- **Preview.** `<img splash-preview="clip">` shows the image chosen in the field named `clip`
+  before anything is sent (and drops its `hidden`).
+- **Drop zones.** `splash-drop-files="clip"` on any element makes files dropped on it go into the
+  field named `clip`, as if chosen. While files are dragged over it, it has `splash-dropping`
+  (`BASE_CSS` outlines it).
 
 ## Parts: components with their own state
 
@@ -320,11 +428,20 @@ fn view(f: Feed): str = """
 ```
 
 - Rows need a `splash-key` (or `id`); a row without one can't be added, and the console says so.
-- To start the list over (a new search), give the list a new `splash-key`: it's then a different
-  element, and the patch replaces it whole.
+- **Deleting a row.** Send `removed("li", key)` among the rows (`<li splash-key="7"
+  splash-delete></li>`): the page takes its row with that key away.
+- **A limit.** `splash-limit="200"` on the list keeps at most that many rows: the oldest go (from
+  the start of an append list, the end of a prepend one).
+- **Starting over.** A new value of `splash-reset` on the list (a new search: `splash-reset="{q}"`)
+  replaces its rows with the ones sent. A new `splash-key` does the same, replacing the list
+  element itself.
+- **Scrolling up.** `splash-viewport-top="older"` sends `Top(name, splash-value)` when the start
+  of the list comes within 300 px (a chat's history), once per arrival, like `Bottom`. A
+  `splash-update="prepend"` list that scrolls keeps the rows in view where they were.
 - A reload shows only what the view sends. If a reload should show every row so far, send them all
   on a visit (`is_visit`) and only the new ones after a `Bottom`.
-- The test `Browser` keeps only what the server sent last, not the rows the page piled up.
+- The test `Browser` keeps the rows a list piled up, as the page does, deletions, limit and reset
+  included.
 
 ## Hooks: your own script on an element
 
@@ -344,6 +461,35 @@ splash.hooks.chart = {
   // this.send("zoom", 3) sends Js("zoom", "3") to the server (named by its parts, like any event)
 };
 ```
+
+**Talking to the server.** A hook can hear from the server without re-reading attributes, and get
+an answer to what it sends:
+
+```js
+splash.hooks.chart = {
+  mounted() {
+    this.handleEvent("points", (json) => this.chart.add(JSON.parse(json)));
+  },
+  async zoom(level) {
+    const range = await this.send("zoom", level);   // the server's hook_reply, or null
+    this.chart.setRange(range);
+  },
+};
+```
+
+```auk
+some(splash.Js("zoom", level)) => {
+  let r = splash.answer(req, look, view)
+  return splash.hook_reply(splash.push_event(r, "points", new_points_json()), range_for(level))
+}
+```
+
+- `push_event(resp, name, payload)` sends `payload` (a string: JSON for anything structured) to
+  every hook that called `this.handleEvent(name, fn)`, after the view is patched, and fires
+  `splash:<name>` on `window` (its `detail` is the payload) for any other script. Call it more
+  than once for several; they arrive in order.
+- `hook_reply(resp, value)` answers the request: `await this.send(…)` (or `splash.send(…)`) gives
+  `value`, and `null` when the answer has none. A throttled send gives `null` at once.
 
 - `mounted` runs when an element with the hook appears (at load, or when a patch adds it),
   `updated` when the server changes its attributes, and `destroyed` when it goes away. Pass data
@@ -389,6 +535,54 @@ splash.changed(hub, "board:{id}")
 - Topics are live. A page that moves to another board (its view now names `board:7`) reopens its
   stream for the new topic.
 
+**Presence.** The hub also knows who is where: `track(hub, topic, key, meta)` says `key` (a user,
+a session) is on `topic`, with `meta` (a name, a color, a cursor; JSON for anything structured),
+for the next `PRESENCE_TTL` (30 s). Track someone on each of their requests (a page with a hub
+asks at least every 5 s) and they stay; `untrack(hub, topic, key)` says they left.
+`present(hub, topic)` lists who's there, as `(key, meta)` by key. Arriving, changing `meta`,
+leaving and timing out each tell the topic's pages, so a "who's here" list stays current.
+`track(hub, topic, key, meta, ttl)` sets another time.
+
+```auk
+splash.track(hub, "board:{id}", sid, name)
+let here = splash.present(hub, "board:{id}").map((_, name) => "<li>{splash.escape(name)}</li>")
+```
+
+**Several machines.** Behind a load balancer, each machine runs its own hub; link them, and a
+change or a presence on one reaches the pages on all:
+
+```auk
+let hub = splash.hub().with_relay()
+let peers = (env.get("SPLASH_PEERS") else "").split(",")     // the other machines' URLs
+// kids: sup.child("hub", () => splash.run_hub(hub)),
+//       sup.child("relay", () => splash.run_relay(hub, peers, KEY, NODE, started)),
+//       (NODE names this machine; started = time.now() in main, so it grows across restarts)
+fn handle(req: http.server.Req, hub: splash.Hub): http.server.Reply {
+  match splash.relay_in(req, hub, KEY) {          // the other hubs' messages
+    some(r) => return http.server.Whole(r)
+    none => {}
+  }
+  …
+}
+```
+
+- `run_relay` sends what happens on this hub (`changed`, answered events, `track`, `untrack`) to
+  every peer, in batches, as a `POST` to `<peer>?splash=relay` signed with HMAC-SHA256 and `KEY`.
+  `relay_in` checks the signature, and its hub applies the messages without sending them on, so
+  every machine lists all the others (a full mesh).
+- **No replays.** Each batch carries the sending machine's name, its epoch (a number that grows
+  each time it starts) and a number counting up from 1, all under the signature. A hub takes a
+  batch only if it is newer than the last one it took from that machine, so a captured batch
+  can't be sent again, even after a restart (`409`).
+- Delivery is best effort: a peer that can't be reached misses those messages (its pages still
+  poll), and the relay goes on.
+- **Sessions.** A session is a task on the machine that started it. Route each browser to one
+  machine (by its `splash-sid` cookie), or keep sessions in a shared store with
+  `sessions().shared()`: then any machine can answer any browser (see Keeping state across
+  restarts).
+- What stays on one machine: the views a hub keeps for diffs (a page that moves machines gets a
+  whole view once), and `auk run --live` reloads.
+
 Streams need `http.server.serve_live`, which gives each connection a task of its own. The plain
 `serve` answers one connection at a time, so a held-open stream would block everyone else. The hub
 keeps idle streams alive with a comment every 15 s, and drops a page's stream once its connection
@@ -419,9 +613,14 @@ fn main(): int! uses net, time {
 }
 ```
 
-- **Identity.** The page's script gives the browser a random session id in a cookie
-  (`splash-sid`, from `crypto.randomUUID()`). A first visit, before the cookie exists, sees a fresh
-  state, and the page asks for its own session's view right away.
+- **Identity.** The server sets the session cookie (`splash-sid`), `HttpOnly` (no script, so no
+  XSS, can read it), `SameSite=Lax`, and `Secure` over https (`X-Forwarded-Proto: https`). On a
+  first visit the page sends a random nonce (`crypto.randomUUID()`) with its first request, at
+  once, and the answer sets the cookie from it. Until then the visit shows a fresh state.
+- **Signed cookies.** With a secret (`titled(…).with_secret(KEY)` and
+  `sessions().with_secret(KEY)`, the same key, kept the same across restarts: read it from the
+  environment), the session id is an HMAC-SHA256 of the nonce, and the cookie is signed. A forged
+  or edited cookie is ignored. Read ids with `session_id(req, KEY)`.
 - **`ask(sessions, req)`** sends the request's event to its session and returns that session's view.
   It waits at most `ASK_WAIT` (5 s); if the session is being restarted, it returns a short notice
   and the next refresh asks again.
@@ -436,6 +635,104 @@ fn main(): int! uses net, time {
   comes close: it sends one event per element at a time.
 - **With `auk run --live`**, changing the session state's shape (say, adding a field to `Mine`)
   restarts only the session tasks; everything else keeps running.
+- **`Mount(url, user)`.** A session's first event, before any the page sends: the URL it started
+  on and who is logged in ("" for nobody). Load what the session needs there. An `update` with a
+  catch-all arm (`_ => s`) ignores it.
+- **One per tab.** `sessions().per_tab()` gives each tab a session of its own, as LiveView does.
+  A tab keeps its id across reloads (in `sessionStorage`); a duplicated tab starts as a copy.
+
+### Logging in
+
+With a secret, the cookie can also say who is logged in. `login` names them under a new session
+id, so an id planted in the browser before the login is worth nothing after it (no session
+fixation); the next request starts a new session, which hears `Mount(url, who)`:
+
+```auk
+let KEY = env.get("SPLASH_KEY") else ""        // in main, passed down
+
+some(splash.Submit("login", fs)) => if password_ok(fs) {
+  return splash.login(splash.redirect(req, "/"), req, KEY, fs.get("name") else "")
+}
+some(splash.Click("logout", _)) => return splash.logout(splash.redirect(req, "/"), req, KEY)
+
+// a page for members only:
+match splash.require(req, KEY, "/login") {
+  some(r) => return r
+  none => {}
+}
+let who = splash.user(req, KEY) else ""
+```
+
+### Slow work: jobs and loading states
+
+A slow query or a call to another service shouldn't hold up a session's answers. With
+`run_sessions_with`, `update` also gives the jobs to start; each runs in a task of its own, and the
+session hears `Done(name, value)` when it's over, or `Failed(name, error)`. `Load` holds the state
+in between:
+
+```auk
+struct Mine { report: splash.Load }
+
+fn update(m: Mine, splash.Click("report", q)): (Mine, [splash.Job]) =
+  (Mine { report: splash.Loading }, [splash.job("report", () => run_report(q))])
+fn update(m: Mine, e: splash.Event): (Mine, [splash.Job]) =
+  (Mine { report: splash.loaded(m.report, e, "report") }, [])
+
+fn view(m: Mine): str = match m.report {
+  splash.Idle => "<button splash-click=\"report\">run</button>"
+  splash.Loading => "<p aria-busy=\"true\">working…</p>"
+  splash.Ready(r) => "<pre>{splash.escape(r)}</pre>"
+  splash.Broken(e) => "<p class=\"splash-error\">{splash.escape(e)}</p>"
+}
+
+sup.child("sessions", () => splash.run_sessions_with(mine, init, update, view, 1000, splash.no_store()))
+```
+
+A job is `() => str!`; its effects are those of the function it's written in. Give the sessions
+the hub (`sessions().with_hub(hub)`) and the page shows a job's result the moment it's in;
+without one, at its next refresh.
+
+### Keeping state across restarts
+
+The last argument of `run_sessions_with` is a `Store`: `load(id)` gives a session's saved state
+(none: start from `init()`), and `save(id, state)` runs after every event. A restart, or a session
+stopped for being least recently used, then picks up where it was:
+
+```auk
+let store = splash.Store {
+  load: id => match fs.read("state/{id}.json") {
+    ok(t) => match json.decode(t) {
+      ok(m) => some(m)
+      err(_) => none
+    }
+    err(_) => none
+  },
+  save: (id, m) => {
+    let _ = fs.write("state/{id}.json", json.encode(m))
+  },
+}
+```
+
+Ids are letters, digits and `-` (with `per_tab`, a `/` between the browser and its tab). With a
+store, use a secret, so the ids stay the same across restarts.
+
+**Several machines, one store.** `sessions().shared()` makes each session load its state from the
+store before every request, so whichever machine a browser reaches answers with the latest
+state, and no sticky routing is needed. The `splash_pg` package is such a store, in PostgreSQL:
+
+```auk
+let db = pg.pool(env.get("DATABASE_URL") else "", 8)?
+splash_pg.create_table(db, "splash_sessions")?
+let store: splash.Store<Mine> = splash_pg.store(db, "splash_sessions")?
+let mine = splash.sessions().with_secret(KEY).shared()
+// kids: sup.child("sessions", () => splash.run_sessions_with(mine, init, update, view, 10_000, store))
+```
+
+- Nothing stored, or a state that no longer decodes, is a fresh start from `init()`.
+- If the store can't be read, the session answers "One moment…" and changes nothing until it
+  can, rather than start over and overwrite what's saved.
+- Two events for one session on two machines at the same moment: the last to save wins. A tab
+  sends one event at a time, and `per_tab` keeps tabs apart.
 
 ## Linked stylesheets and static files
 
@@ -460,8 +757,10 @@ fn handle(req: http.server.Req): http.Resp uses fs {
 
 - **`static(req, read)`** serves `/static/<name>` using your `read` function, so `splash` itself
   never touches the file system and needs no `fs` effect. Unsafe names (`..`, a leading `/`, an
-  empty segment) get 403, missing files 404. Files are text only (CSS, JS, SVG, JSON, HTML), since
-  `http` bodies are text.
+  empty segment) get 403, missing files 404. `read` gives text (CSS, JS, SVG, JSON, HTML).
+- **`static_bytes(req, read)`** is the same for files of any kind, with `read` giving bytes:
+  images, fonts, PDFs, audio and video, served with their types. `asset_bytes(name, data)` is the
+  versioned URL of one.
 - **`asset(name, text)`** is the file's URL with a content hash (`?v=…`). Versioned URLs are cached
   for good. Because you build the page on every request, an edited file gets a new URL, and open
   pages switch to it at their next refresh. That's live CSS from a plain `.css` file, without
@@ -555,7 +854,11 @@ test "liking" {
 ```
 
 `open`, `go`, `send` and `refresh` each return the view (the inside of `#splash`); `b.view`,
-`b.title`, `b.url`, `b.flash` and `b.status` tell the rest. Redirects are followed.
+`b.title`, `b.url`, `b.flash`, `b.flash_kind` and `b.status` tell the rest. Redirects are followed,
+`patch` changes `b.url`, and the browser keeps the session cookie the server sets, as a real one
+does (signed cookies, `login` and `logout` work). `b.pushed` is what the last answer sent hooks
+(`[(name, payload)]`), and `b.reply` its `hook_reply`. A `splash-update` list keeps the rows it
+piled up.
 
 Tests can also use the page the way a user does, by selector, instead of building events by hand.
 The browser finds the element, works out the event the page would send (its name inside parts,
@@ -583,10 +886,35 @@ test "ordering" {
   sends `Click`, a `splash-change` checkbox or radio sends `Change`, and a link moves (`go` inside
   `splash-nav`, `open` otherwise). Confirmations are accepted.
 - `fill(sel, value)`, `submit(sel, fields)` (the form's own fields, with `fields` over them),
-  `press(sel, key)`, `press(key)` and `scroll_to_end(sel)` (`Bottom`).
+  `press(sel, key)`, `press(key)`, `key_up(sel, key)`, `focus(sel)`, `scroll_to_end(sel)`
+  (`Bottom`) and `scroll_to_start(sel)` (`Top`).
+- Hooks are JavaScript and don't run, but `hook_send(sel, name, value)` sends what the hook on
+  that element would with `this.send` and returns the server's `hook_reply`.
+
+**Hooks in tests.** `with_hook(name, react)` gives the browser a stand-in for a hook, in Auk: after
+every answer it runs the hook's lifecycle as the page would (`Mounted(el)` when its element
+appears, `Updated(el)` when the server changes its attributes, `Destroyed` when it goes, then
+`Pushed(event, payload)` for each `push_event`), and sends the events `react` gives as the hook
+would with `this.send` (`Js`, named inside its parts). `b.hook_log` says what happened, in order.
+This tests the hook's conversation with the server; its JavaScript needs a real browser.
+
+```auk
+fn chart(splash.Mounted(_)): [(str, str)] = [("ready", "")]
+fn chart(splash.Pushed("points", p)): [(str, str)] = [("ack", p)]
+fn chart(_: splash.HookCall): [(str, str)] = []
+
+test "the chart gets its points" {
+  var b = splash.browser(handle).with_hook("chart", chart)
+  let _ = b.open("/")
+  assert b.hook_log == ["chart mounted", "sent Js(ready, )", "chart got points: [1,2]", "sent Js(ack, [1,2])"]
+}
+```
+
+A stand-in that keeps answering the server's pushes with more sends is stopped after 8 rounds,
+with a line in the log.
 - Each returns the new view, or an error when nothing matches or the element sends nothing. Use
   `?` in the test.
-`with_session(sid)` gives another visitor. A handler for `serve_live` returns a `Reply`, so test
+`with_session(sid)` gives another visitor, and `with_tab(id)` another tab of the same one. A handler for `serve_live` returns a `Reply`, so test
 the function that makes its `http.Resp`.
 
 For a session's three functions, `play(init, update, view, events)` is the view after `events`:
@@ -625,8 +953,9 @@ let look = splash.titled("my site").with_hub(hub).with_log(log)
 
 **Self-check.** After every patch, the page compares itself with the server's view, skipping what the
 page owns: the insides of `splash-ignore` elements, the rows of `splash-update` lists, the classes
-it sets for a moment (`splash-dragging`, `splash-dragover`, `splash-loading`), what
-`splash-show`/`hide`/`toggle` and the class attributes changed, a `splash-disable-with` button
+it sets for a moment (`splash-dragging`, `splash-dragover`, `splash-loading`, `splash-dropping`,
+a transition's `name-in`/`name-out`), what `splash-show`/`hide`/`toggle`, the class attributes
+and `splash-set-attr`/`remove-attr` changed, an image's preview, a `splash-disable-with` button
 while it waits, upload progress, and the `tabindex` that lets a heading take focus.
 If they differ, which would be a bug in the patcher, it logs a warning naming the first difference
 (always, at any level) and replaces the live element with the server's version, so the page doesn't
@@ -635,7 +964,8 @@ tree stays until the pointer is up.
 
 ## How it works
 - **Refreshes.** Every `every` ms the page fetches its own URL in the background, sending
-  `x-splash: poll` and a fingerprint of what it shows (its head and its view). If nothing changed,
+  `x-splash: poll` and a fingerprint of what it shows (its head and its view). Every request also
+  carries the page's nonce (`x-splash-nonce`) and its tab's id (`x-splash-tab`). If nothing changed,
   the server answers `204` with no body; otherwise it sends the title and view (and the head, if
   that changed), and the client patches `#splash` in place.
 - **Events.** A click, submit, input, change, blur, key, drag (enter, leave, drop), bottom or script
@@ -649,7 +979,10 @@ tree stays until the pointer is up.
   checks the FNV-1a of the result, and patches as usual.
 - **Moves.** A `splash-nav` link pushes the new URL onto the history and fetches it with
   `x-splash: nav`; Back and Forward do the same without pushing. A `redirect` answers an event with
-  `x-splash-goto`, and the page moves there.
+  `x-splash-goto`, and the page moves there. A `patch` is `x-splash-patch` (and
+  `x-splash-replace`): the page changes its URL and patches in the view it got.
+- **Pushes and replies.** `x-splash-push` holds the pushed events (form-encoded, in order) and
+  `x-splash-reply` a hook's answer.
 - **Ordering.** Every request is numbered. An answer older than the one already on the page is
   dropped, and so is one to a request sent before the latest event or move, so a slow refresh can't
   undo a click or briefly show the old state.
@@ -676,25 +1009,37 @@ Without a hub that's all polling. With one (see Push), pages also listen on a st
 topics, `?splash=events&topics=…`) and fetch the moment the hub says so, and answers can be diffs.
 
 ## API
-- **Events.** `enum Event { Click(name, value), Submit(name, fields), Input(name, value), Change(name, value), Validate(name, fields), Blur(name, value), Key(name, key, value), Enter(name, value, target), Leave(name, value, target), Drop(name, value, target), Bottom(name, value), Js(name, value) }`: something the user did (see Events, Forms, Dragging, Long lists, Hooks).
+- **Events.** `enum Event { Click(name, value), Submit(name, fields), Input(name, value), Change(name, value), Validate(name, fields), Blur(name, value), Key(name, key, value), Enter(name, value, target), Leave(name, value, target), Drop(name, value, target), Bottom(name, value), Js(name, value), Top(name, value), Focus(name, value), KeyUp(name, key, value), Mount(url, user), Done(name, value), Failed(name, error) }`: something the user did (see Events, Forms, Dragging, Long lists, Hooks), or, for the last three, something the server made (a session starting, a job ending). `event` never reads those three from a request.
   - `event(req): Event?`: the event a request carries, if any. Events from another origin are `none`.
   - `is_poll(req)`: an open page refreshing itself. `is_nav(req)`: a page moving here. `is_visit(req)`: not a refresh, not an event (a move is a visit). Do a visit's side effects only for visits.
   - `event_name(e)`: the name an event carries.
-- **Pages.** `struct Page`, built with `titled(title)` (`BASE_CSS`, no links, scripts or topics, `EVERY` ms) and `.with_css(css)`, `.with_link(href)`, `.with_script(src)`, `.with_every(ms)`, `.with_hub(h)`, `.with_topics(ts)`, `.with_topic(t)`, `.with_log(level)`.
+- **Pages.** `struct Page`, built with `titled(title)` (`BASE_CSS`, no links, scripts or topics, `EVERY` ms) and `.with_css(css)`, `.with_link(href)`, `.with_script(src)`, `.with_every(ms)`, `.with_hub(h)`, `.with_topics(ts)`, `.with_topic(t)`, `.with_log(level)`, `.with_secret(key)`.
   - `answer(req, page, view): http.Resp`: the answer to any request for a live page.
   - `render(page, view): str`: the whole HTML page.
   - `serve(port, page, view: (http.server.Req) => str): ()!`: serves live pages on `port` forever with `answer`. Handle `event(req)` inside `view`. Run it under `sup` to restart it if it crashes.
   - `script(every): str`: just the client, for a page you build yourself (its live element needs `id="splash"`).
   - `BASE_CSS`, `EVERY` (500 ms), `HEADER` (`x-splash`).
-- **Moving and messages.** `redirect(req, to): http.Resp` and `flash(resp, msg): http.Resp` (see Moving between pages, Forms).
-- **Forms.** `invalid(errors, field): str`, `error_for(errors, field): str`. Uploads: `struct Upload { name, mime, bytes }`, `upload(fields, field): Upload?`, `uploads(fields, field): [Upload]`, `oversize(fields, field, max): [str]`.
+- **Moving and messages.** `redirect(req, to)`, `patch(req, resp, to)`, `patch_replace(req, resp, to)`, `flash(resp, msg)`, `flash(resp, kind, msg)`, all `http.Resp` (see Moving between pages, Forms).
+- **Hooks.** `push_event(resp, name, payload)`, `hook_reply(resp, value)`.
+- **Forms.** `invalid(errors, field): str`, `error_for(errors, field): str`, `used(fields, field): bool`, `shown(errors, fields)`, `USED`. Uploads: `struct Upload { name, mime, bytes }`, `upload(fields, field): Upload?`, `uploads(fields, field): [Upload]`, `oversize(fields, field, max): [str]`; sent ahead: `struct Chunk { id, name, mime, offset, total, bytes }`, `chunk(req): Chunk?`, `last(c)`, `refs(fields, field): [str]`.
+- **Lists.** `removed(tag, key): str`.
 - **Parts.** `part(id, html)`, `part(id, s, view)`, `route(e, id, s, update)`, `within(e, id): Event?`, `split(e): (str, Event)?`.
-- **Push.** `struct Hub`, `hub()`, `run_hub(h): ()!`, `changed(h)`, `changed(h, topic)`, `stream(req, h): http.server.Reply?`, `KEEP_VIEWS` (64).
-- **Sessions.** `sessions(): Sessions`, `.with_queue(n)`, `run_sessions<S>(s, init, update, view, max): ()!`, `ask(s, req): str`, `session_id(req): str?`, `SESSION_COOKIE`, `ASK_WAIT`, `MAX_QUEUE` (16), `BUSY`.
-- **Static files.** `static(req, read: (str) => str?): http.Resp?`, `asset(name, text): str`, `STATIC` (`/static/`).
-- **Testing.** `struct Browser`, `browser(handler)`, `.with_session(sid)`, `.open(url)`, `.go(url)`, `.send(e)`, `.refresh()`; by selector: `.find(sel)`, `.find(sel, text)`, `.has(sel)`, `.text(sel)`, `.click(sel)`, `.click(sel, text)`, `.fill(sel, value)`, `.submit(sel, fields)`, `.press(sel, key)`, `.press(key)`, `.scroll_to_end(sel)`; `play(init, update, view, events)`; `form(e): str`; `attach(fields, field, files)`.
+- **Push.** `struct Hub`, `hub()`, `.with_relay()`, `run_hub(h): ()!`, `run_relay(h, peers, key, node, epoch): ()!`, `relay_in(req, h, key): http.Resp?`, `RELAY`, `changed(h)`, `changed(h, topic)`, `stream(req, h): http.server.Reply?`, `KEEP_VIEWS` (64). Presence: `track(h, topic, key, meta)`, `track(h, topic, key, meta, ttl)`, `untrack(h, topic, key)`, `present(h, topic): [(str, str)]`, `PRESENCE_TTL` (30 000 ms).
+- **Sessions.** `sessions(): Sessions`, `.with_queue(n)`, `.with_secret(key)`, `.per_tab()`, `.with_hub(h)`, `.shared()`, `run_sessions<S>(s, init, update, view, max): ()!`, `run_sessions_with<S>(s, init, update: (S, Event) => (S, [Job]), view, max, store: Store<S>): ()!`, `ask(s, req): str`, `session_id(req): str?`, `session_id(req, key): str?`, `SESSION_COOKIE`, `NONCE`, `TAB`, `ASK_WAIT`, `MAX_QUEUE` (16), `BUSY`. Jobs: `struct Job { name, run }`, `job(name, run)`, `enum Load { Idle, Loading, Ready(value), Broken(error) }`, `loaded(l, e, name)`. Stores: `struct Store<S> { load, save }`, `no_store()`.
+- **Logging in.** `login(resp, req, key, who)`, `logout(resp, req, key)`, `user(req, key): str?`, `require(req, key, to): http.Resp?`.
+- **Static files.** `static(req, read: (str) => str?): http.Resp?`, `static_bytes(req, read: (str) => [int]?): http.Resp?`, `asset(name, text): str`, `asset_bytes(name, data): str`, `STATIC` (`/static/`).
+- **Testing.** `struct Browser`, `browser(handler)`, `.with_session(sid)`, `.with_tab(id)`, `.open(url)`, `.go(url)`, `.send(e)`, `.refresh()`; by selector: `.find(sel)`, `.find(sel, text)`, `.has(sel)`, `.text(sel)`, `.click(sel)`, `.click(sel, text)`, `.fill(sel, value)`, `.submit(sel, fields)`, `.press(sel, key)`, `.press(key)`, `.key_up(sel, key)`, `.focus(sel)`, `.scroll_to_end(sel)`, `.scroll_to_start(sel)`, `.hook_send(sel, name, value)`, `.with_hook(name, react)` with `enum HookCall { Mounted(el), Updated(el), Destroyed, Pushed(event, payload) }`; fields `pushed`, `reply`, `flash_kind`, `hook_log`; `play(init, update, view, events)`; `form(e): str`; `attach(fields, field, files)`.
 - **Logging.** `enum Log { Quiet, Info, Debug }`, `log_level(name): Log`, and `with_log(level)` on a `Page`, a `Hub` and `Sessions`.
 - `escape(s: str): str`: HTML-escapes `& < > " '`. Put anything a user typed through this.
+
+**From 0.9:** `Event` has six new variants (`Top`, `Focus`, `KeyUp`, `Mount`, `Done`, `Failed`),
+so an exhaustive `match` needs arms for them (or `_`). A session now hears `Mount` first: an
+`update` that does something for every event should skip it. The server sets the session cookie
+(`HttpOnly`) from the page's nonce, instead of the page's script: nothing to change, but no script
+can read `splash-sid` any more. The page's first refresh goes at once. The test `Browser` keeps the
+rows `splash-update` lists piled up, so a test counting rows after `scroll_to_end` sees them all.
+`Sessions` and `Page` have new fields: build them with `sessions()` and `titled`. Needs `http`
+0.1.6.
 
 **From 0.8:** `Event` has a new variant, `Bottom`, so an exhaustive `match` on it needs an arm (or
 `_`). `Page` has a new field, `topics`: build pages with `titled`, not a struct literal. `BASE_CSS`

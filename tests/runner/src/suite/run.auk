@@ -389,7 +389,7 @@ fn package_tests_pass() uses env, ffi, time {
     ("html", 8),
     ("pdf", 7),
     ("sup", 7),
-    ("splash", 44),
+    ("splash", 60),
     ("audio", 17),
     ("graphics", 7),
   ]

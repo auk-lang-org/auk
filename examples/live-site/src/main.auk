@@ -545,8 +545,9 @@ test "a visitor posts, filters, scrolls and opens the menu, as a page would" {
   let _ = me.fill("input.filter", "PUFF")?
   assert me.find("ul.recent li").all(e => html.text(e).contains("puffin"))
   let _ = me.scroll_to_end("ol.old")?
+  // (the page keeps the rows it had, and adds the next page after them)
   let rows = me.find("ol.old li")
-  assert rows.len() == PAGE && html.attr(rows[0], "splash-key") == some("a{PAGE}")
+  assert rows.len() == 2 * PAGE && html.attr(rows[PAGE], "splash-key") == some("a{PAGE}")
   // the menu: open, Escape closes it, a colony button moves there
   let _ = me.click("button", "Colonies")?
   assert me.has(".menu[splash-click-away]")

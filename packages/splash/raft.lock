@@ -30,10 +30,10 @@ checksum = "sha256:dfb95dd0a57756b48d6c034cc10e2f896e2f3d9196cb287d530785b6ac22f
 
 [[package]]
 name = "http"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry"
 effects = ["net"]
-checksum = "sha256:4dd16f1962161a8253614f3967d82f4bd340db1ac3ab991ad11888949091b28a"
+checksum = "sha256:f866cfaef8b0cbd0c8844488be20ef72cf8b877d4bd453d9bed400a91e0f3538"
 
 [[package]]
 name = "json"
