@@ -57,7 +57,8 @@ fn main(): ()! {
 | `http` | an HTTP/1.1 client (with TLS and redirects) and a server with pattern-matched routes and gzip | `net` |
 | `pg` | a PostgreSQL client: typed queries into structs, transactions, COPY, LISTEN/NOTIFY, a pool | `net`, `rand` |
 | `sup` | supervisors: restart tasks that fail, in the Erlang/OTP style | `time` |
-| `splash` | live server-rendered pages; clicks, forms, drag-and-drop, infinite lists, push by topic | `net` |
+| `splash` | live server-rendered pages; clicks, forms, drag-and-drop, infinite lists, push by topic, hooks, sessions with logins, jobs, presence and hubs on several machines | `net` |
+| `splash_pg` | `splash` sessions kept in PostgreSQL, shared by every machine | `net`, `rand` |
 
 A complete HTTP server, with routes written as clauses:
 

@@ -1,0 +1,10 @@
+[package]
+name = "splash_pg"
+version = "0.1.0"
+effects = ["net", "rand"]
+
+[deps]
+json = "^0.1"
+pg = "^0.1"
+splash = "^0.10.1"
+http = "^0.1.6"
