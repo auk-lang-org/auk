@@ -1,7 +1,9 @@
 # live-site: hot reload, hands-on
 
 A tiny website: it counts each page's visitors, and everyone shares a ❤ button, a guestbook, a
-note anyone can edit as they type, and an "auk of the day" picker.
+note anyone can edit as they type, and an "auk of the day" picker. Each browser also has a ledge
+board: drag a puffin, a razorbill or a guillemot between the pond, the cliff and the sea. That
+board is not shared.
 It's built to be edited while it runs, so you can watch what `auk run --live` keeps and what it
 restarts.
 
@@ -13,7 +15,8 @@ SPLASH_LOG=debug auk run --live src/main.auk   # log everything sent and receive
 ```
 
 Open <http://localhost:8080> in two tabs and click around: ❤ in one tab, sign the guestbook in the
-other, type in the note, pick an auk. Each tab shows the other's changes within half a second. Keep a tab open while you edit:
+other, type in the note, pick an auk, drag an auk onto another ledge. Each tab shows the other's
+shared changes within half a second. The ledge board stays in the tab that dragged. Keep a tab open while you edit:
 **the page updates itself**, with no reload button.
 
 ## How it's built
@@ -21,7 +24,7 @@ other, type in the note, pick an auk. Each tab shows the other's changes within 
 ```
 main ── sup.run (one_for_one: up to 10 restarts in 6 s)
           ├── counter   owns the state everyone shares (struct Stats): visits, likes, guestbook, note
-          ├── sessions  a task per browser (splash.run_sessions), each holding a Mine: "your clicks"
+          ├── sessions  a task per browser (splash.run_sessions), each holding a Mine: "your clicks" and where each auk sits
           ├── hub       pushes to open pages (Server-Sent Events): after any click or edit, and after each reload
           └── web       serves pages, a task per connection; asks counter (over a Chan<Hit>) and the visitor's session for their parts
 ```
@@ -39,9 +42,12 @@ flash; focus, half-typed input and the scroll position all stay. The ❤ button
 (`splash-click="like"`), the guestbook form (`splash-submit="sign"`), the note
 (`splash-input="note"`) and the auk picker (`splash-change="auk"`) send events that `act` turns
 into an `Act`, and the answer updates the page at once; signing also gets a thank-you
-(`splash.flash`). The home and pond links are in a `<nav splash-nav>`, so they move between pages
-without a reload (boom's link is a plain one, `splash-nav="off"`). A refresh is a `Look`, so it
-doesn't count as a visit. That one loop shows both kinds of change:
+(`splash.flash`). Dragging is a session event, not an `Act`. `splash-drag="auk"` on a card and
+`splash-drop="place"` on a ledge send `Enter`, `Leave` and `Drop` to `mine_update`: entering a
+ledge paints it, leaving clears that paint, and only a drop moves the auk. `act` treats those as
+a `Look`, so the shared counts stay put. The home and pond links are in a `<nav splash-nav>`, so
+they move between pages without a reload (boom's link is a plain one, `splash-nav="off"`). A
+refresh is a `Look`, so it doesn't count as a visit. That one loop shows both kinds of change:
 
 - **Code changes:** you save, `auk run --live` swaps in the new code, the hub notices the reload,
   and every open tab fetches at once. The page changes about 0.3 s after the reload finishes.
@@ -50,6 +56,15 @@ doesn't count as a visit. That one loop shows both kinds of change:
 
 Pages hold a Server-Sent Events stream open to the hub (`http.server.serve_live` gives each
 connection a task of its own, so held streams don't block anyone). Polling is only a 5 s fallback.
+
+## The ledge board
+
+Three auks start apart: puffin on the pond, razorbill on the cliff, guillemot at sea. The card
+follows the pointer. While you hold one over a ledge, that ledge turns green if the auk can land
+and red if it can't. Letting go
+off a ledge, or leaving it, clears the color. A drop on green moves the auk; a drop on red leaves
+it. A razorbill only sits the cliff, and a ledge that already holds two other auks is full. The
+placement lives in `Mine`, so another tab keeps its own board.
 
 ## Things to try
 
@@ -65,7 +80,7 @@ Edit `src/main.auk` with the site open and save; watch the page (and the termina
 | Edit `view` while half-way through typing a name | the page updates around the input | what you typed, and the focus |
 | Make a type error (`fn view(…): str = 5`) | the error is printed and nothing is reloaded | everything: the old code keeps serving |
 | Visit `/boom` | the request panics; only its own connection drops (each connection is a task) | everything; nothing restarts |
-| Add a field to `Mine` (`since: int`, and `since: 0` where one is made) | `` `Mine` changed shape: stopped … task(s) that use it ``: only the sessions restart | everything shared: visits, ❤, guestbook, note; only "your clicks" start over |
+| Add a field to `Mine` (`since: int`, and `since: 0` where one is made) | `` `Mine` changed shape: stopped … task(s) that use it ``: only the sessions restart | everything shared: visits, ❤, guestbook, note; only "your clicks" and the ledge board start over |
 | Add a field to `Stats` (`since: int`, and `since: 0` in `counter`) | `` `Stats` changed shape: stopped … task(s) that use it ``; `sup` restarts them on the new code | `main`, the supervisor and the channel; the counts start over, since they were `Stats` |
 | Add a field to `Hit` | `` `Hit` changed shape and `main`'s side of the program uses it: restarting the program `` | nothing: `main` made the `Chan<Hit>`, so the whole program starts again |
 | Stop the program (or crash `main`) | `[live] the program exited …; waiting for a change` | the next save starts it again |

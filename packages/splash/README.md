@@ -7,7 +7,7 @@ answer updates the page at once. Links move between pages without a reload. Ther
 reloading page, and the page is patched node by node, so focus, half-typed input and the scroll
 position all survive updates.
 
-**Effects:** `net` (for `serve`). Depends on `http`, `url`, `hash` and `encoding`.
+**Effects:** `net` (for `serve`). Depends on `http`, `html`, `url`, `hash` and `encoding`.
 
 ```auk
 fn view(): str uses time = "<h1>It is {time.now()} ms</h1>"
@@ -32,6 +32,11 @@ Mark elements in your view, and handle what comes back:
 <input type="checkbox" splash-change="done" value="7">      <!-- "7" when checked, "" when not -->
 <input splash-blur="nick">                                  <!-- when it loses focus -->
 <input splash-keydown="todo" splash-keys="Enter Escape">    <!-- only these keys (all, without splash-keys) -->
+<article splash-key="CSC380" splash-drag="course" splash-value="CSC380">CSC 380</article>
+<section splash-key="q3" splash-drop="term" splash-value="3"></section>
+<div splash-window-keydown="close" splash-keys="Escape"></div> <!-- a key anywhere on the page -->
+<ul class="menu" splash-click-away="close">…</ul>           <!-- a click anywhere outside it -->
+<ul splash-viewport-bottom="more">…</ul>                     <!-- its end scrolled into view -->
 ```
 
 ```auk
@@ -41,6 +46,11 @@ fn handle(req: http.server.Req): http.Resp {
     some(splash.Submit("sign", fields)) => book.send(Sign(fields.get("name") else ""))
     some(splash.Input("search", text)) => query.send(text)
     some(splash.Key("todo", "Enter", text)) => todos.send(Add(text))
+    some(splash.Enter("term", course, term)) => hints.send(Show(course, term))
+    some(splash.Leave("term", _, _)) => hints.send(Clear)
+    some(splash.Drop("term", course, term)) => terms.send(Place(course, term))
+    some(splash.Key("close", "Escape", _)) => menu.send(Close)
+    some(splash.Bottom("more", _)) => feed.send(NextPage)
     some(_) => {}
     none => if splash.is_visit(req) { count_a_visit() }
   }
@@ -54,6 +64,57 @@ visible to its users.
 While an event is waiting on the server, the element that sent it (button, form, select) has the
 class `splash-loading` and `aria-busy="true"`. Clicks and submits on a busy element are ignored, so
 a double click counts once. `BASE_CSS` dims busy elements; style `.splash-loading` for a spinner.
+
+A few more attributes shape when and whether an event is sent:
+
+```html
+<button splash-click="delete" splash-confirm="Delete this?">delete</button>  <!-- asks first -->
+<button splash-click="save" splash-disable-with="Saving…">save</button>      <!-- says so, disabled, until the answer -->
+<form splash-submit="pay"><button splash-disable-with="Paying…">pay</button></form>
+<input splash-input="q" splash-throttle="300">     <!-- at once, then at most every 300 ms (the last always goes) -->
+<div class="menu" splash-click-away="close" splash-value="main">…</div>
+<div splash-window-keydown="shortcut" splash-keys="Escape /"></div>
+```
+
+- **`splash-confirm="…"`** asks with the browser's `confirm` before a click, submit (on the form
+  or its button) or change is sent. Declined, nothing is sent (and a checkbox flips back).
+- **`splash-disable-with="…"`** on a button (or on a button in a submitted form) shows that text and
+  disables it until the answer is in, then puts back the label the server sends.
+- **`splash-throttle="ms"`** sends the first event at once, then at most one per that many ms while
+  they keep coming, and always the last one. `splash-debounce` waits for a pause instead. Throttle
+  works on `splash-input`, `splash-keydown`, `splash-window-keydown` and on a hook's `this.send`, for
+  scroll or pointer positions.
+- **`splash-click-away="name"`** sends `Click(name, splash-value)` when a click lands outside the
+  element while it's shown. Hide a closed menu (`hidden`) and it stops listening.
+- **`splash-window-keydown="name"`** sends `Key(name, key, splash-value)` for a key pressed anywhere
+  on the page: Escape to close, `/` to search. With `splash-keys`, only those keys, and they don't
+  also do their usual thing. While a field is being typed in, only Escape gets through.
+
+## On the page, without the server
+
+Tabs, menus and accordions don't need a round trip. These attributes act on a click, in the page:
+
+```html
+<button splash-toggle="#help">help</button>                 <!-- show or hide #help -->
+<div id="help" hidden>…</div>
+
+<button splash-hide=".panel" splash-show="#billing"
+        splash-remove-class="active on .tab" splash-add-class="active">Billing</button>
+
+<button splash-toggle-class="open on #nav">☰</button>
+```
+
+- `splash-show`, `splash-hide` and `splash-toggle` set, clear or flip `hidden` on every element a
+  selector names (`""` for the element itself).
+- `splash-add-class`, `splash-remove-class` and `splash-toggle-class` take classes, and
+  `on <selector>` for elements other than the clicked one.
+- In one click, hides run first, then shows, then toggles, then class removals, additions and
+  toggles. So a tab can hide every panel and then show its own.
+- What the page changes this way stays changed. A patch keeps it, and so does the self-check, until
+  the next click changes it again. Use it for what only this tab cares about. State the server should
+  know goes in an event.
+- `BASE_CSS` makes `[hidden]` always hidden, even where your CSS sets `display`.
+- An element can have these and `splash-click` too: the page changes first, then the event is sent.
 
 **Security.** Other sites can't send events on a visitor's behalf. Every event must carry the
 `x-splash` header: a cross-site form can't set it, and a cross-site `fetch` with it needs a CORS
@@ -81,10 +142,20 @@ braces aren't read as interpolation. `BASE_CSS` gives readable system type, a ce
 plain buttons and inputs, field errors, flash messages, light and dark mode, and a "reconnecting…"
 badge while the server is away. Pass `""` for no CSS at all.
 
-**What goes over the wire.** A visit gets the whole page, client script included (about 20 KB). The
-page's own requests get only what it needs to patch itself: the title and the view (`<title>…</title><main id="splash">…</main>`),
-plus the stylesheet and links when they changed. A refresh whose page already shows all that gets a
-bare `204`. So a click on a small page costs a few hundred bytes, and an idle tab almost nothing.
+**What goes over the wire.** A visit gets the whole page, client script included (about 40 KB, 15 KB
+gzipped). The page's own requests get only what it needs to patch itself: the title and the view
+(`<title>…</title><main id="splash">…</main>`), plus the stylesheet and links when they changed. A
+refresh whose page already shows all that gets a bare `204`. So a click on a small page costs a few
+hundred bytes, and an idle tab almost nothing.
+
+Two more things keep big pages small:
+
+- **Diffs** (with a hub). The hub remembers the last `KEEP_VIEWS` (64) views it saw sent. When a
+  page asks from one of them, the answer is only the tags that changed, as replacements in the text
+  the page has, plus a checksum. If they'd be more than half the view, the whole view goes instead.
+  A click that changes a number on a 60 KB page sends a few hundred bytes. A page that can't apply a
+  diff (it doesn't hold that view's text, or the checksum fails) asks again for the whole view.
+- **Compression.** `http`'s server gzips text answers of 1 KB or more for browsers that accept it.
 
 ## Moving between pages
 
@@ -98,6 +169,10 @@ the title and pushes a history entry, so Back and Forward work too, also without
   <a href="/logout" splash-nav="off">log out</a>              <!-- a plain link -->
 </nav>
 ```
+
+After a move, focus goes to the new page's `autofocus` element, else its first `<h1>`, else
+`#splash`, so a screen reader starts reading the new page. The new page starts at the top (or at
+its `#anchor`). Back and Forward put each page back where it was scrolled to.
 
 Links to other sites, links opened in a new tab (a modifier key, `target`, `download`) and anchors
 on the same page work as usual. On the server, a move is a visit to the new URL (`is_visit` is true,
@@ -149,7 +224,9 @@ match splash.event(req) {
 }
 ```
 
-It works on a `redirect` too: the message shows on the page moved to.
+It works on a `redirect` too: the message shows on the page moved to. Messages appear in a live
+region (`#splash-flash`, `role="status"`, `aria-live="polite"`) that's on the page from the start, so
+screen readers announce them.
 
 ## Uploads
 
@@ -170,6 +247,30 @@ some(splash.Submit("photo", fields)) => match splash.upload(fields, "pic") {
 With `multiple`, `uploads(fields, "pic")` gives all of them. The field itself holds the files'
 names. Files travel base64-encoded (`http` bodies are text), and a request may have at most 16 MB,
 so the files of one form can total about 12 MB. The form is busy while its files are read and sent.
+
+**Limits, checked before sending.** `splash-max-size` on the file field or the form (`"5MB"`,
+`"500KB"`, `"2MiB"`, or bytes) and the field's `accept` (`.png`, `image/*`, `text/csv`) are checked
+in the page. A file that fails says why on its field (`photo.png is 12.0 MB; the limit is 5.0 MB.`),
+and nothing is sent. A request can skip the page, so check again on the server. `oversize(fields,
+field, max)` names the files over `max` bytes without decoding them:
+
+```html
+<form splash-submit="photo" splash-max-size="5MB">
+  <input type="file" name="pic" accept="image/*">
+  <progress splash-progress></progress>
+  <button splash-disable-with="Uploading…">send</button>
+</form>
+```
+
+```auk
+some(splash.Submit("photo", fields)) => if splash.oversize(fields, "pic", 5_000_000).len() > 0 {
+  return splash.answer(req, look, view).flash("That photo is too big")
+}
+```
+
+**Progress.** While a form's files upload, the form has `splash-progress="0"` to `"100"`, and every
+`<progress splash-progress>` inside it shows the same. Both go back to what the server sends once
+the answer is in.
 
 ## Parts: components with their own state
 
@@ -196,6 +297,34 @@ fn view(s: Shop): str =
 - `part(id, s, view)` renders a part. If `view` panics, the part shows the error in its place.
 - For a list of parts, the id says which: `split(e)` gives `("todo-7", Click("done", ""))`, and
   `within(e, id)` gives the event as part `id` sees it.
+
+## Long lists: more as you scroll
+
+`splash-viewport-bottom="name"` sends `Bottom(name, splash-value)` when the end of the element comes
+within 300 px of the window's bottom edge (or of its own, when the element scrolls). It's sent once
+per arrival, and again only after the element has grown. So a list that has run out stops asking.
+
+`splash-update="append"` (or `"prepend"`) on the list makes the patch add to it instead of replacing
+it. Rows the server sends that the page has are patched where they are. New rows go at the end (or
+the start). Rows the server no longer sends stay on the page. So the server only has to send the
+next page of rows:
+
+```auk
+fn update(f: Feed, splash.Bottom("more", _)): Feed = Feed { from: f.upto, upto: f.upto + 30, ..f }
+
+fn view(f: Feed): str = """
+  <ul splash-update="append" splash-viewport-bottom="more">
+    {f.posts[f.from..f.upto].map(p => "<li splash-key=\"{p.id}\">{splash.escape(p.text)}</li>").join("")}
+  </ul>
+  """
+```
+
+- Rows need a `splash-key` (or `id`); a row without one can't be added, and the console says so.
+- To start the list over (a new search), give the list a new `splash-key`: it's then a different
+  element, and the patch replaces it whole.
+- A reload shows only what the view sends. If a reload should show every row so far, send them all
+  on a visit (`is_visit`) and only the new ones after a `Bottom`.
+- The test `Browser` keeps only what the server sent last, not the rows the page piled up.
 
 ## Hooks: your own script on an element
 
@@ -246,6 +375,20 @@ fn handle(req: http.server.Req, hub: splash.Hub): http.server.Reply {
 // await http.server.serve_live("", 8080, req => handle(req, hub))
 ```
 
+**Topics.** On a busy site, every event telling every page to fetch is wasted work for pages
+showing something else. Give each page the topics its view is about, and the hub tells only them:
+
+```auk
+let look = splash.titled("board").with_hub(hub).with_topic("board:{id}")
+// an event on this page tells the pages about board:{id}; for changes no event caused:
+splash.changed(hub, "board:{id}")
+```
+
+- A page with no topics hears every change, as before.
+- `changed(hub)` with no topic, and `auk run --live` reloads, still reach every page.
+- Topics are live. A page that moves to another board (its view now names `board:7`) reopens its
+  stream for the new topic.
+
 Streams need `http.server.serve_live`, which gives each connection a task of its own. The plain
 `serve` answers one connection at a time, so a held-open stream would block everyone else. The hub
 keeps idle streams alive with a comment every 15 s, and drops a page's stream once its connection
@@ -286,6 +429,11 @@ fn main(): int! uses net, time {
   session is a task with its own heap. A panic in `update` or `view` starts that one session over
   from `init()`, and other visitors don't notice. Past `max` sessions, the least recently used one
   stops.
+- **Backpressure.** Each session may have at most `MAX_QUEUE` (16) requests waiting
+  (`.with_queue(n)` for another limit). Past that, `ask` answers `BUSY` at once and drops the
+  request, and `answer` turns that into a `429` that the page ignores. A page that floods the server
+  can't grow its session's queue without bound, and other sessions aren't held up. A real page never
+  comes close: it sends one event per element at a time.
 - **With `auk run --live`**, changing the session state's shape (say, adding a field to `Mine`)
   restarts only the session tasks; everything else keeps running.
 
@@ -332,7 +480,60 @@ for one that was inserted or removed. Give list items keys:
 ```
 
 Then inserting at the top moves the existing rows instead of rewriting every one, so an input or
-an open `<details>` inside a row stays with its row.
+an open `<details>` inside a row stays with its row. A dragged card and the quarter under the
+pointer need keys too: the patch moves those nodes instead of recreating them, which is what keeps
+the gesture going.
+
+## Dragging
+
+`splash-drag` marks the card. `splash-drop` marks a place it can land (a quarter, a column). The
+server hears three events, and nothing in between:
+
+- `Enter(name, value, target)` when the pointer moves into a drop target.
+- `Leave(name, value, target)` when it moves out.
+- `Drop(name, value, target)` when it goes up over one.
+
+`name` is the drop target's `splash-drop` (scoped by `splash-part`, like every other event).
+`value` is the card's `splash-value`, or the `splash-drag` attribute when the card has no
+`splash-value`. `target` is the drop target's `splash-value`, or its `splash-drop` attribute when
+it has no `splash-value`. A course card `splash-drag="course" splash-value="CSC380"` dropped on
+`splash-drop="term" splash-value="4"` is `Drop("term", "CSC380", "4")`.
+
+```auk
+some(splash.Enter("term", course, term)) => show(course, term)   // green unlocks, red conflicts
+some(splash.Leave("term", _, _)) => clear()
+some(splash.Drop("term", course, term)) => commit(course, term)  // the card moves on a drop
+```
+
+Crossing from one quarter into the next is a leave and then an enter, sent one at a time, so a
+slow answer can't land out of order. A press that doesn't move is a click: confirm, undo and
+Shift Downstream stay clicks. `splash-debounce` is the pause for typing; a column boundary is
+already a single event.
+
+While the pointer is down the client marks the card with `splash-dragging` and the quarter with
+`splash-dragover`, and a copy of the card follows the pointer. That copy sits outside the live
+tree, so a patch can't drop it. The original stays where it is, dimmed, until the drop. The patch
+keeps those two classes and updates everything else the server sent, including the classes that
+paint the unlocks and the conflicts. Keyed nodes the gesture is using are patched in place. The
+self-check ignores those two classes, the way a text field keeps what you're typing, so a drag
+class can't make the page throw `#splash` away and end the gesture.
+
+Style `.splash-dragging` and `.splash-dragover` for instant feedback. The green and the red belong
+in the view the server returns for `Enter` and clears for `Leave`. Layout is that view: inline
+SVG with coordinates is enough. A wheel-zoom, or any other local behavior, is a `splash-hook`.
+
+`browser` and `play` take the same three events the page sends:
+
+```auk
+let moved = [
+  splash.Enter("term", "CSC380", "3"),
+  splash.Leave("term", "CSC380", "3"),
+  splash.Enter("term", "CSC380", "4"),
+  splash.Drop("term", "CSC380", "4"),
+]
+assert splash.play(init, update, view, moved).contains("CSC380")
+let _ = b.send(splash.Drop("term", "CSC380", "4"))
+```
 
 ## Testing
 
@@ -355,6 +556,36 @@ test "liking" {
 
 `open`, `go`, `send` and `refresh` each return the view (the inside of `#splash`); `b.view`,
 `b.title`, `b.url`, `b.flash` and `b.status` tell the rest. Redirects are followed.
+
+Tests can also use the page the way a user does, by selector, instead of building events by hand.
+The browser finds the element, works out the event the page would send (its name inside parts,
+its `splash-value`, a form's fields) and sends it:
+
+```auk
+test "ordering" {
+  var b = splash.browser(handle)
+  let _ = b.open("/")
+  let _ = b.click("button", "❤")?                  // the first <button> whose text has ❤
+  assert b.text("li[splash-key=7] .likes") == "1"
+  let _ = b.fill("input[name=q]", "tea")?          // Input, Change or Validate, as the field has
+  let _ = b.submit("form.order", {"note": "thanks"})?
+  assert b.has(".splash-error") == false
+  let _ = b.press("Escape")                        // splash-window-keydown
+  let _ = b.click("a", "About")?                   // a splash-nav link moves
+}
+```
+
+- Selectors: tags, `#id`, `.class`, `[attr]`, `[attr=value]`, and descendants
+  (`"form .row input[name=email]"`).
+- `find(sel)` and `find(sel, text)` give the matching `html.Element`s (add `html` to your deps to
+  look inside them). `has(sel)` says whether any match, and `text(sel)` gives the first one's text.
+- `click(sel)` and `click(sel, text)` click the first match. A `splash-click` on it or around it
+  sends `Click`, a `splash-change` checkbox or radio sends `Change`, and a link moves (`go` inside
+  `splash-nav`, `open` otherwise). Confirmations are accepted.
+- `fill(sel, value)`, `submit(sel, fields)` (the form's own fields, with `fields` over them),
+  `press(sel, key)`, `press(key)` and `scroll_to_end(sel)` (`Bottom`).
+- Each returns the new view, or an error when nothing matches or the element sends nothing. Use
+  `?` in the test.
 `with_session(sid)` gives another visitor. A handler for `serve_live` returns a `Reply`, so test
 the function that makes its `http.Resp`.
 
@@ -392,19 +623,30 @@ let look = splash.titled("my site").with_hub(hub).with_log(log)
 - **Matching the two:** the console's "started" line names the session (`75bbccf2`); that tab's
   request `#4` is `75bbccf2#4` in the server log.
 
-**Self-check.** After every patch, the page compares itself with the server's view (skipping the
-insides of `splash-ignore` elements). If they differ, which would be a bug in the patcher, it logs a
-warning naming the first difference (always, at any level) and replaces the live element with the
-server's version, so the page doesn't stay wrong.
+**Self-check.** After every patch, the page compares itself with the server's view, skipping what the
+page owns: the insides of `splash-ignore` elements, the rows of `splash-update` lists, the classes
+it sets for a moment (`splash-dragging`, `splash-dragover`, `splash-loading`), what
+`splash-show`/`hide`/`toggle` and the class attributes changed, a `splash-disable-with` button
+while it waits, upload progress, and the `tabindex` that lets a heading take focus.
+If they differ, which would be a bug in the patcher, it logs a warning naming the first difference
+(always, at any level) and replaces the live element with the server's version, so the page doesn't
+stay wrong. During a drag that replacement would end the gesture, so the warning is logged and the
+tree stays until the pointer is up.
 
 ## How it works
 - **Refreshes.** Every `every` ms the page fetches its own URL in the background, sending
   `x-splash: poll` and a fingerprint of what it shows (its head and its view). If nothing changed,
   the server answers `204` with no body; otherwise it sends the title and view (and the head, if
   that changed), and the client patches `#splash` in place.
-- **Events.** A click, submit, input, change, blur, key or script event is a form-encoded `POST` to
-  the same URL with `x-splash: event`. The response is patched in the same way, without waiting for
-  the next refresh.
+- **Events.** A click, submit, input, change, blur, key, drag (enter, leave, drop), bottom or script
+  event is a form-encoded `POST` to the same URL with `x-splash: event`. The response is patched in
+  the same way, without waiting for the next refresh. A form with files is sent with
+  `XMLHttpRequest`, for its upload progress.
+- **Diffs.** A page keeps the text of its last few views, by fingerprint. A request from one of them
+  says so (`x-splash-text: 1`). If the hub still has that view, the answer is `x-splash-diff: 1`,
+  with the title in `x-splash-title` and a body of replacements (`check;at,cut,len;…`, then their
+  text) in the page's UTF-16 units. The page applies them to the view the request was sent from,
+  checks the FNV-1a of the result, and patches as usual.
 - **Moves.** A `splash-nav` link pushes the new URL onto the history and fetches it with
   `x-splash: nav`; Back and Forward do the same without pushing. A `redirect` answers an event with
   `x-splash-goto`, and the page moves there.
@@ -413,7 +655,7 @@ server's version, so the page doesn't stay wrong.
   undo a click or briefly show the old state.
 - **Patching.** The client walks the old and new live element together, changing only the text,
   attributes and nodes that differ. An input being typed in is never replaced, so it keeps its
-  focus, cursor and text.
+  focus, cursor and text. A card being dragged, and the quarter it is over, are patched in place.
 - **Event fields show the server's state.** A field with `splash-change` or `splash-input` also
   gets its live state set (`selectedIndex`, `checked`, `value`), not just its attributes.
   Browsers stop applying `selected` to an option once the user has picked it, so without this a
@@ -421,38 +663,46 @@ server's version, so the page doesn't stay wrong.
   server: its choice was sent the moment it was made, and it keeps focus long after. A text field
   is spared only while it's being typed in (focused, in a focused window). Plain form fields, such
   as an unsent draft, are left alone.
+- **What the page owns.** Classes and attributes the page sets itself are kept through patches.
+  These are a drag's classes, `splash-loading`, `aria-busy`, what `splash-show`, `splash-hide`,
+  `splash-toggle` and the class attributes changed, a `splash-disable-with` button (its text and
+  `disabled`), and upload progress. The server's own classes on the same elements still patch.
 - **Hidden tabs** don't poll; they catch up as soon as they're visible again.
 - **Server unreachable** (for example, while it restarts): `<html>` gets the class
   `splash-offline` and polling backs off up to 5 s. `BASE_CSS` shows "reconnecting…". The last
   view stays on screen.
 
-Without a hub that's all polling. With one (see Push), pages also listen on a stream and fetch the
-moment the hub says so.
+Without a hub that's all polling. With one (see Push), pages also listen on a stream (for their
+topics, `?splash=events&topics=…`) and fetch the moment the hub says so, and answers can be diffs.
 
 ## API
-- **Events.** `enum Event { Click(name, value), Submit(name, fields), Input(name, value), Change(name, value), Validate(name, fields), Blur(name, value), Key(name, key, value), Js(name, value) }`: something the user did (see Events, Forms, Hooks).
+- **Events.** `enum Event { Click(name, value), Submit(name, fields), Input(name, value), Change(name, value), Validate(name, fields), Blur(name, value), Key(name, key, value), Enter(name, value, target), Leave(name, value, target), Drop(name, value, target), Bottom(name, value), Js(name, value) }`: something the user did (see Events, Forms, Dragging, Long lists, Hooks).
   - `event(req): Event?`: the event a request carries, if any. Events from another origin are `none`.
   - `is_poll(req)`: an open page refreshing itself. `is_nav(req)`: a page moving here. `is_visit(req)`: not a refresh, not an event (a move is a visit). Do a visit's side effects only for visits.
   - `event_name(e)`: the name an event carries.
-- **Pages.** `struct Page`, built with `titled(title)` (`BASE_CSS`, no links or scripts, `EVERY` ms) and `.with_css(css)`, `.with_link(href)`, `.with_script(src)`, `.with_every(ms)`, `.with_hub(h)`, `.with_log(level)`.
+- **Pages.** `struct Page`, built with `titled(title)` (`BASE_CSS`, no links, scripts or topics, `EVERY` ms) and `.with_css(css)`, `.with_link(href)`, `.with_script(src)`, `.with_every(ms)`, `.with_hub(h)`, `.with_topics(ts)`, `.with_topic(t)`, `.with_log(level)`.
   - `answer(req, page, view): http.Resp`: the answer to any request for a live page.
   - `render(page, view): str`: the whole HTML page.
   - `serve(port, page, view: (http.server.Req) => str): ()!`: serves live pages on `port` forever with `answer`. Handle `event(req)` inside `view`. Run it under `sup` to restart it if it crashes.
   - `script(every): str`: just the client, for a page you build yourself (its live element needs `id="splash"`).
   - `BASE_CSS`, `EVERY` (500 ms), `HEADER` (`x-splash`).
 - **Moving and messages.** `redirect(req, to): http.Resp` and `flash(resp, msg): http.Resp` (see Moving between pages, Forms).
-- **Forms.** `invalid(errors, field): str`, `error_for(errors, field): str`. Uploads: `struct Upload { name, mime, bytes }`, `upload(fields, field): Upload?`, `uploads(fields, field): [Upload]`.
+- **Forms.** `invalid(errors, field): str`, `error_for(errors, field): str`. Uploads: `struct Upload { name, mime, bytes }`, `upload(fields, field): Upload?`, `uploads(fields, field): [Upload]`, `oversize(fields, field, max): [str]`.
 - **Parts.** `part(id, html)`, `part(id, s, view)`, `route(e, id, s, update)`, `within(e, id): Event?`, `split(e): (str, Event)?`.
-- **Push.** `struct Hub`, `hub()`, `run_hub(h): ()!`, `changed(h)`, `stream(req, h): http.server.Reply?`.
-- **Sessions.** `sessions(): Sessions`, `run_sessions<S>(s, init, update, view, max): ()!`, `ask(s, req): str`, `session_id(req): str?`, `SESSION_COOKIE`, `ASK_WAIT`.
+- **Push.** `struct Hub`, `hub()`, `run_hub(h): ()!`, `changed(h)`, `changed(h, topic)`, `stream(req, h): http.server.Reply?`, `KEEP_VIEWS` (64).
+- **Sessions.** `sessions(): Sessions`, `.with_queue(n)`, `run_sessions<S>(s, init, update, view, max): ()!`, `ask(s, req): str`, `session_id(req): str?`, `SESSION_COOKIE`, `ASK_WAIT`, `MAX_QUEUE` (16), `BUSY`.
 - **Static files.** `static(req, read: (str) => str?): http.Resp?`, `asset(name, text): str`, `STATIC` (`/static/`).
-- **Testing.** `struct Browser`, `browser(handler)`, `.with_session(sid)`, `.open(url)`, `.go(url)`, `.send(e)`, `.refresh()`; `play(init, update, view, events)`; `form(e): str`; `attach(fields, field, files)`.
+- **Testing.** `struct Browser`, `browser(handler)`, `.with_session(sid)`, `.open(url)`, `.go(url)`, `.send(e)`, `.refresh()`; by selector: `.find(sel)`, `.find(sel, text)`, `.has(sel)`, `.text(sel)`, `.click(sel)`, `.click(sel, text)`, `.fill(sel, value)`, `.submit(sel, fields)`, `.press(sel, key)`, `.press(key)`, `.scroll_to_end(sel)`; `play(init, update, view, events)`; `form(e): str`; `attach(fields, field, files)`.
 - **Logging.** `enum Log { Quiet, Info, Debug }`, `log_level(name): Log`, and `with_log(level)` on a `Page`, a `Hub` and `Sessions`.
 - `escape(s: str): str`: HTML-escapes `& < > " '`. Put anything a user typed through this.
+
+**From 0.8:** `Event` has a new variant, `Bottom`, so an exhaustive `match` on it needs an arm (or
+`_`). `Page` has a new field, `topics`: build pages with `titled`, not a struct literal. `BASE_CSS`
+now makes `[hidden]` always hidden.
 
 **From 0.6:** `page`, `page_every`, `styled`, `styled_every`, `reply`, `reply_styled` and `respond`
 are gone. Use `titled(title)` with `.with_css`/`.with_every`, and `answer`/`render`. `serve` takes a
 `Page` instead of a title.
 
 See [`examples/live-site`](../../examples/live-site) for `splash` together with `sup`,
-`splash-nav`, a flash and `auk run --live`.
+`splash-nav`, a flash, a drag-and-drop ledge board and `auk run --live`.

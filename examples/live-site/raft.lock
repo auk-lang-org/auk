@@ -30,10 +30,10 @@ checksum = "sha256:b343ac526901f9843afe44d853e5722fc0a4748a8b67d1ec50ea62058a004
 
 [[package]]
 name = "splash"
-version = "0.7.1"
+version = "0.8.2"
 source = "registry"
 effects = ["net"]
-checksum = "sha256:50ec59e3de7630cc0518cdd182a5b01730ed03115ed728a0ea02096734c10b72"
+checksum = "sha256:4bb62ea56218f3bec8281ad5c2b08b227e557cc98160fb9a4810fb1e670ff7ad"
 
 [[package]]
 name = "sup"

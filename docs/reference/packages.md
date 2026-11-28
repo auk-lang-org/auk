@@ -15,6 +15,7 @@ it cannot touch files, the network, the clock or anything else.
 | `yaml` | YAML, the same API as `json` | none |
 | `csv` | RFC 4180 reader and writer; rows as lists or header-keyed maps; `decode` into structs | none |
 | `xml` | XML 1.0 into an element tree, with queries and writers | none |
+| `html` | HTML into an element tree, with queries | none |
 | `markdown` | Markdown (CommonMark plus GitHub tables, strikethrough, task lists) to HTML, a tree or text | none |
 | `template` | Jinja-style text and HTML templates, auto-escaped | none |
 
@@ -53,10 +54,10 @@ fn main(): ()! {
 | `log` | leveled, structured logging as logfmt or JSON lines | none |
 | `term` | terminal colors and styles, tables, progress bars, spinners | `env` |
 | `glob` | glob patterns, and walking directories for matches | `fs` |
-| `http` | an HTTP/1.1 client (with TLS and redirects) and a server with pattern-matched routes | `net` |
+| `http` | an HTTP/1.1 client (with TLS and redirects) and a server with pattern-matched routes and gzip | `net` |
 | `pg` | a PostgreSQL client: typed queries into structs, transactions, COPY, LISTEN/NOTIFY, a pool | `net`, `rand` |
 | `sup` | supervisors: restart tasks that fail, in the Erlang/OTP style | `time` |
-| `splash` | live server-rendered pages in the style of Phoenix LiveView | `net` |
+| `splash` | live server-rendered pages; clicks, forms, drag-and-drop, infinite lists, push by topic | `net` |
 
 A complete HTTP server, with routes written as clauses:
 
@@ -80,6 +81,7 @@ fn main(): ()! uses net {
 | package | provides | effects |
 |---|---|---|
 | `audio` | decode and encode WAV, AIFF, AU and FLAC; resampling, filters, loudness, spectra | none |
+| `pdf` | page text from a PDF: FlateDecode, cross-reference streams, WinAnsi | none |
 | `graphics` | drawing into frames: a canvas that tracks changed regions, TrueType text | `fs`, `gui` |
 
 ## Toolchain

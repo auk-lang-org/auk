@@ -3,7 +3,8 @@
 ///   auk run --live src/main.auk        then open http://localhost:8080
 ///
 /// It counts each page's visitors, and everyone shares a ❤ button, a guestbook, a note anyone can
-/// edit as they type, and an auk of the day.
+/// edit as they type, and an auk of the day. Each browser also has its own ledge board: drag an
+/// auk between the pond, the cliff and the sea.
 /// Supervised tasks share nothing and talk over channels:
 /// - `counter` owns the state everyone shares (a `Stats`);
 /// - `sessions` gives each browser a task of its own, holding what only that visitor sees (a `Mine`);
@@ -77,20 +78,92 @@ fn counter(hits: Chan<Hit>): ()! {
 
 // ---- sessions: what only one visitor sees ----
 
-/// One visitor's own state. TRY: add a field and only the session tasks restart (each visitor's
-/// count starts over); the shared counts stay.
-struct Mine { clicks: int }
+/// The auks on the ledge board, and the ledges they can sit. Not `AUKS`: that list is the shared
+/// picker, and it includes one that is gone.
+let BIRDS = ["puffin", "razorbill", "guillemot"]
+let LEDGES = ["pond", "cliff", "sea"]
 
-fn mine_update(m: Mine, splash.Click("mine", _)): Mine = Mine { clicks: m.clicks + 1 }
+fn start_places(): {str: str} {
+  var p: {str: str} = {}
+  p["puffin"] = "pond"
+  p["razorbill"] = "cliff"
+  p["guillemot"] = "sea"
+  p
+}
+
+/// A fresh map. Assigning copies, and this writes only the copy.
+fn put(places: {str: str}, card: str, col: str): {str: str} {
+  var next = places
+  next[card] = col
+  next
+}
+
+/// True when `col` already holds two auks other than the one being dragged.
+fn crowded(places: {str: str}, col: str, card: str): bool {
+  var n = 0
+  for bird in BIRDS {
+    if bird != card && (places.get(bird) else "") == col { n += 1 }
+  }
+  n >= 2
+}
+
+/// A razorbill only sits the cliff. A ledge with two other auks is full.
+fn can_land(places: {str: str}, card: str, col: str): bool {
+  if !BIRDS.contains(card) || !LEDGES.contains(col) { return false }
+  if card == "razorbill" && col != "cliff" { return false }
+  !crowded(places, col, card)
+}
+
+/// One visitor's own state: the click count, where each auk sits, and which ledge a drag is
+/// over. TRY: add a field and only the session tasks restart (each visitor's count and board
+/// start over); the shared counts stay.
+struct Mine { clicks: int, places: {str: str}, over_card: str, over_col: str }
+
+fn mine_start(): Mine = Mine { clicks: 0, places: start_places(), over_card: "", over_col: "" }
+
+/// Drop on a ledge the auk can land on moves it. A red ledge leaves it where it was. Either way
+/// the hover is over.
+fn settle(m: Mine, card: str, col: str): Mine {
+  let places = if can_land(m.places, card, col) { put(m.places, card, col) } else { m.places }
+  Mine { places, over_card: "", over_col: "", ..m }
+}
+
+fn mine_update(m: Mine, splash.Click("mine", _)): Mine = Mine { clicks: m.clicks + 1, ..m }
+fn mine_update(m: Mine, splash.Enter("place", card, col)): Mine = Mine { over_card: card, over_col: col, ..m }
+fn mine_update(m: Mine, splash.Leave("place", card, col)): Mine =
+  if m.over_card == card && m.over_col == col { Mine { over_card: "", over_col: "", ..m } } else { m }
+fn mine_update(m: Mine, splash.Drop("place", card, col)): Mine = settle(m, card, col)
 fn mine_update(m: Mine, _: splash.Event): Mine = m
+
+/// `ledge`, or `ledge ok` / `ledge bad` while `col` is the one under the pointer.
+fn ledge_class(m: Mine, col: str): str {
+  if m.over_col != col || m.over_card == "" { return "ledge" }
+  if can_land(m.places, m.over_card, col) { "ledge ok" } else { "ledge bad" }
+}
+
+fn bird(id: str): str =
+  "<article class=\"auk\" splash-key=\"{id}\" splash-drag=\"auk\" splash-value=\"{id}\">{splash.escape(id)}</article>"
+
+fn birds_in(places: {str: str}, col: str): str =
+  BIRDS.filter(b => (places.get(b) else "") == col).map(b => bird(b)).join("")
+
+fn ledge(m: Mine, col: str): str = """
+  <section class="{ledge_class(m, col)}" splash-key="{col}" splash-drop="place" splash-value="{col}">
+    <h2>{splash.escape(col)}</h2>
+    {birds_in(m.places, col)}
+  </section>
+  """
 
 fn mine_view(m: Mine): str = """
   <p><button splash-click="mine">just for me</button>
   You've clicked it <b>{m.clicks}</b> time(s). Only this browser sees that.</p>
+  <p>Drag an auk onto a ledge. It turns green when the auk can land, red when it can't.
+  Only a drop moves it, and only this browser sees the board.</p>
+  <div class="board">{LEDGES.map(col => ledge(m, col)).join("")}</div>
   """
 
 fn sessions(s: splash.Sessions): ()! =
-  splash.run_sessions(s, () => Mine { clicks: 0 }, mine_update, mine_view, 1000)
+  splash.run_sessions(s, mine_start, mine_update, mine_view, 1000)
 
 // ---- the web server: stateless ----
 
@@ -206,4 +279,49 @@ fn main(): int! uses net, time, env, fs {
   ]
   sup.run(kids, sup.one_for_one(10, 6_000))?
   0
+}
+
+/// The html of one ledge, from its `splash-value` through the end of that section.
+fn ledge_html(html: str, col: str): str {
+  let mark = "splash-value=\"{col}\""
+  let i = html.find(mark) else return ""
+  let rest = html[i + mark.len()..html.len()]
+  let j = rest.find("</section>") else return rest
+  rest[0..j]
+}
+
+test "an auk lands on a green ledge and stays off a red one" {
+  let m = mine_start()
+  let page = mine_view(m)
+  assert page.contains("splash-drag=\"auk\"") && page.contains("splash-drop=\"place\"")
+  assert ledge_html(page, "pond").contains("puffin")
+  assert ledge_html(page, "cliff").contains("razorbill")
+  assert ledge_html(page, "sea").contains("guillemot")
+
+  let over = mine_update(m, splash.Enter("place", "puffin", "sea"))
+  assert over.over_card == "puffin" && over.over_col == "sea"
+  assert can_land(over.places, "puffin", "sea")
+  assert mine_view(over).contains("ledge ok")
+  let stale = mine_update(over, splash.Leave("place", "puffin", "pond"))
+  assert stale.over_col == "sea"
+  let left = mine_update(over, splash.Leave("place", "puffin", "sea"))
+  assert left.over_card == "" && (left.places.get("puffin") else "") == "pond"
+
+  let moved = mine_update(m, splash.Drop("place", "puffin", "sea"))
+  assert (moved.places.get("puffin") else "") == "sea" && moved.over_card == ""
+  assert (m.places.get("puffin") else "") == "pond"
+  let moved_page = mine_view(moved)
+  assert ledge_html(moved_page, "sea").contains("puffin")
+  assert !ledge_html(moved_page, "pond").contains("puffin")
+
+  let no = mine_update(m, splash.Drop("place", "razorbill", "pond"))
+  assert (no.places.get("razorbill") else "") == "cliff"
+  assert mine_view(mine_update(m, splash.Enter("place", "razorbill", "pond"))).contains("ledge bad")
+
+  let m1 = mine_update(m, splash.Drop("place", "puffin", "cliff"))
+  assert !can_land(m1.places, "guillemot", "cliff")
+  let crowded = mine_update(m1, splash.Enter("place", "guillemot", "cliff"))
+  assert mine_view(crowded).contains("ledge bad")
+  let stayed = mine_update(m1, splash.Drop("place", "guillemot", "cliff"))
+  assert (stayed.places.get("guillemot") else "") == "sea"
 }
