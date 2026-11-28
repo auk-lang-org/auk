@@ -175,13 +175,17 @@ fn encode(r: Req, resp: http.Resp): [int] {
 }
 
 fn wire_bytes(r: Req, resp: http.Resp, head: bool): [int]! {
+  let binary = resp.headers.get(http.BINARY) == some("base64")
   if !gzips(r, resp) {
+    if binary {
+      return http.wire.encode_response_bytes(resp.status, resp.headers, resp.body_bytes(), head)
+    }
     return (http.wire.encode_response(resp.status, resp.headers, resp.body, head)?).bytes()
   }
   var headers = resp.headers
   headers["content-encoding"] = "gzip"
   headers["vary"] = "accept-encoding"
-  http.wire.encode_response_bytes(resp.status, headers, compress.gzip(resp.body.bytes()), head)
+  http.wire.encode_response_bytes(resp.status, headers, compress.gzip(resp.body_bytes()), head)
 }
 
 /// Bodies at least this long (bytes) are gzipped, when the client accepts it.
@@ -298,6 +302,11 @@ pub fn reply<T: Data>(status: int, x: T): http.Resp =
 pub fn redirect(status: int, location: str): http.Resp =
   http.Resp { status, headers: {"location": location}, body: "" }
 
+/// A response that sends `data` as it is: an image, a font, a download
+/// (`http.server.bytes(200, "image/png", png)`).
+pub fn bytes(status: int, content_type: str, data: [int]): http.Resp =
+  http.binary(status, content_type, data)
+
 /// `404 not found` as plain text.
 pub fn not_found(): http.Resp = text(404, "not found")
 
@@ -305,6 +314,10 @@ pub fn not_found(): http.Resp = text(404, "not found")
 
 /// Looks up a request header by name, ignoring case (`req.header("Content-Type")`).
 pub fn header(r: Req, name: str): str? = r.headers.get(name.lower())
+
+/// The request's body as bytes: an uploaded file's, or a text's UTF-8. A body that isn't UTF-8
+/// arrives as base64 in `body`, marked with the `http.BINARY` header; this decodes it.
+pub fn body_bytes(r: Req): [int] = http.bytes_of(r.headers, r.body)
 
 /// Parses the request body as JSON (`req.json()`).
 pub fn json(r: Req): Value! = json.parse(r.body)?
@@ -463,6 +476,35 @@ test "responses: helpers, error pages and bad handler output" {
   assert out.ends_with("bad response: bad header: X")
   let head = str.from_utf8(respond(request("HEAD", "/", {}, ""), _ => text(200, "four")))!
   assert head.ends_with("Content-Length: 4\r\nConnection: close\r\n\r\n")
+}
+
+test "binary: a body that isn't UTF-8 arrives as base64, and bytes go out as they are" {
+  let png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 255]
+  let wire =
+    "PUT /up HTTP/1.1\r\nHost: x\r\nX-Auk-Binary: lies\r\nContent-Length: 10\r\n\r\n".bytes() + png
+  match http.wire.decode_request(wire) {
+    ok(Done(_, _, headers, body)) => {
+      let r = request("PUT", "/up", headers, body)
+      assert r.body_bytes() == png && headers[http.BINARY] == "base64"
+    }
+    _ => fail("not decoded")
+  }
+  // a text body isn't marked, whatever the client claimed
+  match dec("POST / HTTP/1.1\r\nHost: x\r\nX-Auk-Binary: base64\r\nContent-Length: 2\r\n\r\nhi") {
+    ok(Done(_, _, headers, body)) => {
+      assert body == "hi" && headers.get(http.BINARY) is none
+      assert request("POST", "/", headers, body).body_bytes() == "hi".bytes()
+    }
+    _ => fail("not decoded")
+  }
+  let out = respond(request("GET", "/", {}, ""), _ => bytes(200, "image/png", png))
+  assert out[out.len() - png.len()..out.len()] == png
+  let head = str.from_utf8(out[0..out.len() - png.len()])!
+  assert head.contains("Content-Length: 10\r\n") && head.contains("content-type: image/png")
+  assert !head.lower().contains("x-auk-binary")
+  // HEAD: the length, no body
+  let h = respond(request("HEAD", "/", {}, ""), _ => bytes(200, "image/png", png))
+  assert str.from_utf8(h)!.ends_with("Content-Length: 10\r\nConnection: close\r\n\r\n")
 }
 
 test "gzip: text bodies of GZIP_MIN bytes or more, for clients that accept it" {

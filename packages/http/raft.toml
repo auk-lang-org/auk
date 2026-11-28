@@ -1,9 +1,10 @@
 [package]
 name = "http"
-version = "0.1.5"
+version = "0.1.7"
 effects = ["net"]
 
 [deps]
 compress = "^0.1"
+encoding = "^0.1"
 json = "^0.1"
 url = "^0.1"

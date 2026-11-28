@@ -2,7 +2,7 @@
 
 An HTTP/1.1 client and server built on core `net`. The client uses `net.tcp` for `http://` and `net.tls` for `https://`. It makes one request per connection, follows up to 5 redirects, and reads `Content-Length`, chunked and read-until-close bodies. The server (`http.server`) runs on `net.listen`: it serves one connection at a time, handles one request per connection, and routes with Auk's clause patterns.
 
-**Effects:** `net`. **Dependencies:** `compress`, `json` and `url` (which brings in `encoding`); none of them use effects. To call `json.*` yourself, as below, add it as a direct dependency too: `raft add json`.
+**Effects:** `net`. **Dependencies:** `compress`, `encoding`, `json` and `url`; none of them use effects. To call `json.*` yourself, as below, add it as a direct dependency too: `raft add json`.
 
 ## Client
 ```
@@ -26,6 +26,21 @@ fn main(): int! uses net {
 - `async fn post_json(to: str, v: Value): Resp! uses net`: sends `Content-Type: application/json`.
 - `fn json(r: Resp): Value!`: parses the body (`r.json()`).
 - `fn header(r: Resp, name: str): str?`: looks up a header, ignoring case (`r.header("Content-Type")`).
+- `fn body_bytes(r: Resp): [int]`: the body as bytes (`r.body_bytes()`), for an image or a zip as well as text.
+
+### Bodies that aren't text
+`body` is a `str`, so a body whose bytes aren't UTF-8 (an image, a font, a zip) travels as base64,
+marked with the header `x-auk-binary: base64` (`http.BINARY`). The client and the server set it on
+any such body they receive, and drop it from any they send (after decoding the body), so it never
+goes over the wire. A text body is never marked, whatever the other side sent.
+- `body_bytes(r)` on a `Resp`, and `http.server.body_bytes(req)` on a request, give the bytes either way.
+- `binary(status, content_type, data: [int]): Resp` (or `http.server.bytes(…)`) is a response that
+  sends `data` as it is. A `Req` with `headers: {http.BINARY: "base64"}` and a base64 `body` sends
+  bytes too.
+- `bytes_of(headers, body): [int]` is the same for any headers and body.
+
+http 0.1.5 and earlier rejected such bodies (`400 body is not UTF-8` on the server, a
+`BadResponse` on the client).
 
 Every request sends `Host`, `User-Agent: auk-http/0.1` and `Connection: close`. It also sends `Content-Length` when there is a body or the method is POST, PUT or PATCH. You can override `Host` and `User-Agent`. Any framing headers you set are ignored. Header values containing CR or LF are rejected.
 
@@ -75,6 +90,7 @@ $ curl -d '{"title":"x","done":true}' localhost:8080/todos
 - `enum Reply { Whole(resp: http.Resp), Stream(status, headers, chunks: Chan<str>) }` is what a `serve_live` handler returns. A stream sends its head (no length), then each string sent on `chunks` as it arrives, until `chunks` is closed. If the client goes away, the server closes `chunks`, so a sender can tell: its next `send` panics. That's what Server-Sent Events need (`content-type: text/event-stream`, messages like `"data: hi\n\n"`).
 - `async fn serve_n(host, port, n, handler)` and `serve_n(s: Server, n, handler)` serve `n` connections and then return; the first form also closes its listener. These are meant for tests. Run the server and a client together with `await (serve_n(s, 1, h), http.get(u))`.
 - Responses: `text(status, body)`, `html(status, body)`, `reply<T: Data>(status, x)` (a JSON body), `redirect(status, location)` and `not_found()`. Any `http.Resp` works.
+- Binary: `bytes(status, content_type, data): http.Resp` and `body_bytes(r): [int]` (see Bodies that aren't text).
 - Requests: `header(r, name): str?` (ignores case), `json(r): Value!`, `decode<T: Data>(r): T!` (a JSON body), `params(r): [(str, str)]` and `param(r, key): str?` (decoded query).
 - `router(route: (str, str, Req) => http.Resp): (Req) => http.Resp` calls `route(method, path, req)`, so routes are clauses with string patterns: `fn route("GET", "/users/" + id, r: Req)`. A HEAD request is routed as `"GET"`.
 - `request(method, target, headers, body): Req` builds a `Req`, for testing handlers without a socket.

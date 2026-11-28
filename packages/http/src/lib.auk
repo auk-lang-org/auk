@@ -18,6 +18,29 @@ pub enum HttpErr {
   TooManyRedirects(url: str),
 }
 
+/// The header marking a body held as base64 because its bytes aren't UTF-8 text (an image, a
+/// font, a zip). A response whose body isn't text arrives with it; `body_bytes` gives the bytes
+/// either way, and `binary` builds a request or response that sends bytes.
+pub let BINARY = http.wire.BINARY_HEADER
+
+/// The bytes of a body: decoded from base64 when `headers` mark it binary, else its UTF-8.
+pub fn bytes_of(headers: {str: str}, body: str): [int] = if headers.get(BINARY) == some("base64") {
+  encoding.from_base64(body) else body.bytes()
+} else {
+  body.bytes()
+}
+
+/// The response's body as bytes (`r.body_bytes()`): an image's, a zip's, or a text's UTF-8.
+pub fn body_bytes(r: Resp): [int] = bytes_of(r.headers, r.body)
+
+/// A response that sends `data` as it is, with `Content-Type: content_type`: an image, a font,
+/// a download. (Held as base64 with the `BINARY` header; the server sends the bytes.)
+pub fn binary(status: int, content_type: str, data: [int]): Resp = Resp {
+  status,
+  headers: {"content-type": content_type, BINARY: "base64"},
+  body: encoding.base64(data),
+}
+
 /// Parses the response body as JSON, so `r.json()` works.
 pub fn json(r: Resp): Value! = json.parse(r.body)?
 
@@ -63,15 +86,15 @@ pub async fn post_json(to: str, v: Value): Resp! uses net {
 // The I/O edge: one connection, one request, read until the server closes.
 async fn send(r: Req): Resp! uses net {
   let u = http.uri.parse(r.url) else e => fail(BadUrl("{e}"))
-  let out = http.wire.encode(
+  let out = http.wire.encode_bytes(
     r.method,
     u.target,
     http.uri.authority(u),
     r.headers,
-    r.body,
+    bytes_of(lower(r.headers), r.body),
   ) else e => fail(BadRequest("{e}"))
   var c = if u.tls { net.tls(u.host, u.port)? } else { net.tcp(u.host, u.port)? }
-  let raw = await exchange(&c, out.bytes())
+  let raw = await exchange(&c, out)
   c.close()
   let bytes = raw?
   let (status, headers, body) = http.wire.decode(
@@ -79,6 +102,13 @@ async fn send(r: Req): Resp! uses net {
     r.method == "HEAD",
   ) else e => fail(BadResponse("{e}"))
   Resp { status, headers, body }
+}
+
+// `hs` with lower-case names.
+fn lower(hs: {str: str}): {str: str} {
+  var out: {str: str} = {}
+  for k, v in hs { out[k.lower()] = v }
+  out
 }
 
 async fn exchange(c: var net.Conn, data: [int]): [int]! uses net {
@@ -188,6 +218,29 @@ test "header lookup ignores case" {
   let r = Resp { status: 200, headers: {"content-type": "text/html"}, body: "" }
   assert r.header("Content-Type") is some("text/html")
   assert r.header("x-missing") is none
+}
+
+test "binary bodies: bytes in, bytes out, text as it is" {
+  let png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 255]
+  let r = binary(200, "image/png", png)
+  assert r.headers[BINARY] == "base64" && r.body_bytes() == png
+  let t = Resp { status: 200, headers: {}, body: "héllo" }
+  assert t.body_bytes() == "héllo".bytes()
+  // a response whose body isn't UTF-8 arrives marked, and gives its bytes back
+  let wire = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n".bytes() + png
+  let (_, hs, body) = http.wire.decode(wire, false)?
+  assert bytes_of(hs, body) == png && hs[BINARY] == "base64"
+  // a text one isn't marked, even if the server sent the header itself
+  let (_, hs2, body2) = http.wire.decode(
+    "HTTP/1.1 200 OK\r\nX-Auk-Binary: base64\r\nContent-Length: 2\r\n\r\nhi".bytes(),
+    false,
+  )?
+  assert body2 == "hi" && hs2.get(BINARY) is none
+  // a request's bytes go out as they are, without the marker
+  let out = http.wire.encode_bytes("PUT", "/f", "a.com", {BINARY: "base64"}, png)?
+  let text = str.from_utf8(out[0..out.len() - png.len()])?
+  assert out[out.len() - png.len()..out.len()] == png
+  assert text.contains("Content-Length: 10\r\n") && !text.lower().contains("x-auk-binary")
 }
 
 test "json body" {

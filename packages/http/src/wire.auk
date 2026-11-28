@@ -8,6 +8,20 @@
 /// override `Host` and `User-Agent`; their `Content-Length`, `Transfer-Encoding` and
 /// `Connection` are ignored because this client owns message framing.
 pub fn encode(method: str, target: str, host: str, headers: {str: str}, body: str): str! {
+  var out = encode_head(method, target, host, headers, body.byte_len())?
+  out += body
+  out
+}
+
+/// `encode` with a body of bytes (a file, an image): the same head, then `body`.
+pub fn encode_bytes(method: str, target: str, host: str, headers: {str: str}, body: [int]): [int]! {
+  var bytes = (encode_head(method, target, host, headers, body.len())?).bytes()
+  bytes += body
+  bytes
+}
+
+// A request's head, for a body of `n` bytes.
+fn encode_head(method: str, target: str, host: str, headers: {str: str}, n: int): str! {
   if method == "" || method.contains(" ") || has_crlf(method) { fail("bad method: {method}") }
   var has_host = false
   var has_agent = false
@@ -23,7 +37,7 @@ pub fn encode(method: str, target: str, host: str, headers: {str: str}, body: st
     } else if name == "user-agent" {
       has_agent = true
     }
-    if !framing(name) { theirs.push_line(k, v) }
+    if !framing(name) && name != BINARY_HEADER { theirs.push_line(k, v) }
   }
   var out = method
   out += " "
@@ -32,10 +46,27 @@ pub fn encode(method: str, target: str, host: str, headers: {str: str}, body: st
   if !has_host { out.push_line("Host", host) }
   if !has_agent { out += "User-Agent: auk-http/0.1\r\n" }
   out += theirs
-  let n = body.byte_len()
   if n > 0 || sends_body(method) { out.push_line("Content-Length", str(n)) }
   out += "Connection: close\r\n\r\n"
-  out += body
+  out
+}
+
+/// The header that says a body is held as base64 because its bytes aren't UTF-8 text (an
+/// image, a font, a zip). Decoding sets it on such a body, and it is never sent: encoding
+/// drops it (the caller decodes the body first).
+pub let BINARY_HEADER = "x-auk-binary"
+
+/// `raw` as a body string, and whether it had to be base64 (its bytes aren't UTF-8).
+pub fn text_or_base64(raw: [int]): (str, bool) = match str.from_utf8(raw) {
+  ok(s) => (s, false)
+  err(_) => (encoding.base64(raw), true)
+}
+
+/// `headers` with `BINARY_HEADER` set when `binary`, and never as the peer sent it.
+pub fn mark_binary(headers: {str: str}, binary: bool): {str: str} {
+  var out = headers
+  let _ = out.remove(BINARY_HEADER)
+  if binary { out[BINARY_HEADER] = "base64" }
   out
 }
 
@@ -75,8 +106,8 @@ fn decode_from(bs: [int], from: int, head_req: bool): (int, {str: str}, str)! {
   let headers = parse_headers(fields)?
   if status < 200 && status != 101 { return decode_from(bs, end + 4, head_req) }
   let raw = body_bytes(status, headers, bs, end + 4, head_req)?
-  let body = str.from_utf8(raw) else fail("body is not UTF-8")
-  (status, headers, body)
+  let (body, binary) = text_or_base64(raw)
+  (status, mark_binary(headers, binary), body)
 }
 
 // `HTTP/1.x code [reason]`: the code is the second word.
@@ -289,8 +320,8 @@ pub fn decode_request(bs: [int], p: var Progress): Got!ReqErr {
   match request_body(h.headers, bs, h.at, &p.s)? {
     Need(n) => More(n, h.cont)
     Have(raw) => {
-      let body = str.from_utf8(raw) else fail(BadRequest("body is not UTF-8"))
-      Done(h.method, h.target, h.headers, body)
+      let (body, binary) = text_or_base64(raw)
+      Done(h.method, h.target, mark_binary(h.headers, binary), body)
     }
   }
 }
@@ -482,7 +513,7 @@ fn head_start(status: int, headers: {str: str}): str! {
   out += "\r\n"
   for k, v in headers {
     if !is_token(k) || has_crlf(v) { fail("bad header: {k}") }
-    if !framing(k.lower()) { out.push_line(k, v) }
+    if !framing(k.lower()) && k.lower() != BINARY_HEADER { out.push_line(k, v) }
   }
   out
 }
@@ -639,7 +670,9 @@ test "decode: malformed responses" {
   assert dec("HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n") is err(_)
   assert dec("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n") is err(_)
   assert dec("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort") is err(_)
-  assert decode("HTTP/1.1 200 OK\r\n\r\n".bytes() + [255, 254], false) is err(_)
+  // a body that isn't UTF-8 isn't malformed: it arrives as base64, marked
+  let (_, hs, body) = decode("HTTP/1.1 200 OK\r\n\r\n".bytes() + [255, 254], false)?
+  assert hs[BINARY_HEADER] == "base64" && encoding.from_base64(body)? == [255, 254]
 }
 
 test "decode_request with progress: same results at every read boundary" {
