@@ -54,8 +54,10 @@ pub fn generate(
   imprints: {int: mir.progen.CVal},
   emb: {str: [int]},
   lazy_copies: bool,
+  eager_consts: bool,
 ): Generated! uses ffi {
   var g = new_gen(tp, mode, emb)
+  g.eager_consts = eager_consts
   // copy helpers only if the program copies (not for code that may be swapped in later:
   // `auk run --live`)
   g.lazy_copies = lazy_copies

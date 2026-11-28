@@ -154,6 +154,11 @@ pub struct Gen {
   /// The compile-time values of the imprints (final program).
   imprints: {int: CVal},
   imprint_inits: [int],
+  /// Compute the constants `main` reads at startup (`dk_init`). Off for `auk run --live`: there
+  /// `dk_init` runs before the live table points at the new code, so a constant whose
+  /// initializer calls a user function would run the old one (or jump to an empty slot). Each
+  /// constant is then computed on its first read instead.
+  eager_consts: bool,
   trace: Trace,
   dbg: Debug,
   dbg_info: DbgInfo,
@@ -256,6 +261,7 @@ pub fn new(tp: typed.TypedProgram, mode: Mode): Gen {
     imprint_eval: false,
     imprints: {},
     imprint_inits: [],
+    eager_consts: true,
     trace: no_trace(),
     dbg: Debug { on: false, core: false },
     dbg_info: DbgInfo { sites: [], fns: [], types: [], type_ids: {} },
@@ -2743,7 +2749,9 @@ pub fn init_and_cleanup(g: var Gen): (int, int) {
     b.do_(mir.rt("auk_make_immortal", [ge], mir.MTy.Void))
   }
   for f in g.imprint_inits { b.do_(g.call(f, [])) }
-  for (getter, _) in g.const_order { b.do_(g.call(getter, [])) }
+  if g.eager_consts {
+    for (getter, _) in g.const_order { b.do_(g.call(getter, [])) }
+  }
   // literals created by the imprints above are initialized too (new ones were appended)
   g.define(init, b)
   let cleanup = g.declare("dk_cleanup", [], mir.MTy.Void, mir.Abi.C)

@@ -84,6 +84,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time, net = [
   t.test("tight_loops_can_be_cancelled", tight_loops_can_be_cancelled),
   t.test("channels_and_task_heaps", channels_and_task_heaps),
   t.test("live_reload_swaps_code_and_keeps_state", live_reload_swaps_code_and_keeps_state),
+  t.test("live_constant_calling_a_function", live_constant_calling_a_function),
   t.test(
     "live_reload_restarts_only_the_tasks_using_a_changed_type",
     live_reload_restarts_only_the_tasks_using_a_changed_type,
@@ -2402,6 +2403,32 @@ fn live_reload_swaps_code_and_keeps_state() uses env, fs, ffi, time {
     )
     let c = wait_line(&lines, "a c line", l => num(l, "c") is some(_))
     t.check((num(c, "c") else 99) < 20, "not restarted: {c}")
+  }
+  sys.kill(&lines.child)
+  let _ = cmd.wait(&lines.child, 5000)
+  match res {
+    ok(_) => {}
+    err(e) => t.fail("{e}")
+  }
+}
+
+/// `auk run --live`: a module constant whose initializer calls a user function. The program's
+/// init computes constants before the live table was filled, and such a call jumped to address 0.
+fn live_constant_calling_a_function() uses env, fs, ffi, time {
+  t.skip_if_lacks("live", "live reload (`auk run --live`)")
+  let d = scratch("live-const")
+  let f = paths.join(d, "live.auk")
+  let src = (n: str) => "fn base(): int = {n}\n\nlet X = base() + 1\n\nfn main() {{ eprint(\"x={{X}}\") }}\n"
+  t.write(f, src("41"))
+  let child = auk_cmd().args(["run", "--live", "live.auk"]).cwd(d).start()
+  var lines = Lines { child, seen: [] }
+  sys.close_stdin(&lines.child)
+  let res = catch {
+    let _ = wait_line(&lines, "x=42", l => l.contains("x=42"))
+    // the program exited; a change starts it again, with the new function
+    let _ = wait_line(&lines, "the exit", l => l.contains("[live] the program exited"))
+    t.write(f, src("9"))
+    let _ = wait_line(&lines, "x=10", l => l.contains("x=10"))
   }
   sys.kill(&lines.child)
   let _ = cmd.wait(&lines.child, 5000)

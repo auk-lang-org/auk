@@ -510,7 +510,7 @@ fn build(cx: resolve.Sources, path: str, slots: var {str: int}, table: int): Out
     err(e) => return Outcome.Failed("{e}", none)
   }
   let files = files_of(tp)
-  let g = match drive.generate_with(tp, mir.progen.Mode.Run, mir.progen.no_trace(), false) {
+  let g = match drive.generate_with(tp, mir.progen.Mode.Run, mir.progen.no_trace(), false, false) {
     ok(g) => g
     err(e) => return Outcome.Failed("{e}", some(files_of(tp)))
   }

@@ -125,7 +125,7 @@ pub fn generate(
   tp: typed.TypedProgram,
   mode: mir.progen.Mode,
   trace: mir.progen.Trace,
-): mir.build.Generated! uses fs, env, proc, ffi = generate_with(tp, mode, trace, true)
+): mir.build.Generated! uses fs, env, proc, ffi = generate_with(tp, mode, trace, true, true)
 
 /// `generate`; `lazy_copies` false keeps every copy helper (code swapped in later may start
 /// tasks with values of these types: `auk run --live`).
@@ -134,10 +134,11 @@ pub fn generate_with(
   mode: mir.progen.Mode,
   trace: mir.progen.Trace,
   lazy_copies: bool,
+  eager_consts: bool,
 ): mir.build.Generated! uses fs, env, proc, ffi {
   let emb = mir.build.embeds(tp)
   let imprints = eval_imprints(tp, emb)?
-  mir.build.generate(tp, mode, trace, imprints, emb, lazy_copies)
+  mir.build.generate(tp, mode, trace, imprints, emb, lazy_copies, eager_consts)
 }
 
 // ---- compile-time imprints (see src/build.rs) ----
@@ -708,7 +709,7 @@ fn ir_cmd(cx: resolve.Sources, path: str, io: IrOpts, trace: TraceOpts): int use
   let t0 = time.now()
   var out = ""
   for _ in 0..io.repeat {
-    let g = match mir.build.generate(tp, mode, tr, imprints, emb, true) {
+    let g = match mir.build.generate(tp, mode, tr, imprints, emb, true, true) {
       ok(g) => g
       err(e) => {
         posix.eprint_raw("{e}")
