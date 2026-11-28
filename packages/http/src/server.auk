@@ -114,10 +114,10 @@ async fn connection(c: net.Conn, handler: (Req) => Reply) uses net {
 async fn answer_live(c: var net.Conn, handler: (Req) => Reply): ()! uses net {
   let r = await read_request(&c)? else return
   match handler(r) {
-    Whole(resp) => c.write(encode(r, resp).bytes())?
+    Whole(resp) => c.write(encode(r, resp))?
     Stream(status, headers, chunks) => {
       let head = http.wire.encode_stream_head(status, headers) else e => {
-        c.write(encode(r, text(500, "bad response: {e}")).bytes())?
+        c.write(encode(r, text(500, "bad response: {e}")))?
         return
       }
       // the client gone: close `chunks`, so whoever sends on it can tell
@@ -164,13 +164,64 @@ async fn read_request(c: var net.Conn): Req?! uses net {
   }
 }
 
-// A response, serialized for request `r` (a bad status or header becomes a 500).
-fn encode(r: Req, resp: http.Resp): str {
+// A response, serialized for request `r`: gzipped when `gzips` says so; a bad status or header
+// becomes a 500.
+fn encode(r: Req, resp: http.Resp): [int] {
   let head = r.method == "HEAD"
-  http.wire.encode_response(resp.status, resp.headers, resp.body, head) else e => {
+  wire_bytes(r, resp, head) else e => {
     let bad = text(500, "bad response: {e}")
-    http.wire.encode_response(bad.status, bad.headers, bad.body, head)!
+    http.wire.encode_response(bad.status, bad.headers, bad.body, head)!.bytes()
   }
+}
+
+fn wire_bytes(r: Req, resp: http.Resp, head: bool): [int]! {
+  if !gzips(r, resp) {
+    return (http.wire.encode_response(resp.status, resp.headers, resp.body, head)?).bytes()
+  }
+  var headers = resp.headers
+  headers["content-encoding"] = "gzip"
+  headers["vary"] = "accept-encoding"
+  http.wire.encode_response_bytes(resp.status, headers, compress.gzip(resp.body.bytes()), head)
+}
+
+/// Bodies at least this long (bytes) are gzipped, when the client accepts it.
+pub let GZIP_MIN = 1024
+
+/// Is `resp` worth gzipping for `r`? The client must accept gzip, the body must be text
+/// (`text/*`, JavaScript, JSON, XML or SVG) of at least `GZIP_MIN` bytes, and the handler must
+/// not have set a `Content-Encoding` itself (set `content-encoding: identity` to opt out).
+pub fn gzips(r: Req, resp: http.Resp): bool {
+  if resp.status < 200 || resp.status == 204 || resp.status == 304 { return false }
+  if resp.body.byte_len() < GZIP_MIN { return false }
+  for k, _ in resp.headers {
+    if k.lower() == "content-encoding" { return false }
+  }
+  if !accepts_gzip(r.headers.get("accept-encoding") else "") { return false }
+  var kind = ""
+  for k, v in resp.headers {
+    if k.lower() == "content-type" { kind = v.lower() }
+  }
+  kind.starts_with("text/") ||
+    kind.contains("javascript") ||
+    kind.contains("json") ||
+    kind.contains("xml") ||
+    kind.contains("svg")
+}
+
+// Does an `Accept-Encoding` value allow gzip? (`gzip;q=0` refuses it.)
+fn accepts_gzip(v: str): bool {
+  for part in v.lower().split(",") {
+    let bits = part.split(";")
+    let name = (bits.first() else "").trim()
+    if name == "gzip" || name == "x-gzip" || name == "*" {
+      let refused = bits.any(b => {
+        let t = b.trim().replace(" ", "")
+        t == "q=0" || t == "q=0.0" || t == "q=0.00" || t == "q=0.000"
+      })
+      return !refused
+    }
+  }
+  false
 }
 
 // Accepts one connection and answers it. A failure on the connection itself (the client went
@@ -200,14 +251,14 @@ async fn answer(c: var net.Conn, handler: (Req) => http.Resp): ()! uses net {
             continued = true
           }
         }
-        err(e) => break failure(e)
+        err(e) => break failure(e).bytes()
       }
     }
     let got = c.read(65536)?
     if got.len() == 0 { return }  // the client closed before sending a whole request
     buf += got
   }
-  c.write(out.bytes())?
+  c.write(out)?
 }
 
 /// Builds the `Req` for a decoded request.
@@ -219,16 +270,9 @@ pub fn request(method: str, target: str, headers: {str: str}, body: str): Req {
   Req { method, target, path, query, headers, body }
 }
 
-// Calls the handler and serializes its response; a response that can't be written (a bad
-// status or header) becomes a 500.
-fn respond(r: Req, handler: (Req) => http.Resp): str {
-  let resp = handler(r)
-  let head = r.method == "HEAD"
-  http.wire.encode_response(resp.status, resp.headers, resp.body, head) else e => {
-    let bad = text(500, "bad response: {e}")
-    http.wire.encode_response(bad.status, bad.headers, bad.body, head)!
-  }
-}
+// Calls the handler and serializes its response (gzipped when `gzips` says so); a response
+// that can't be written (a bad status or header) becomes a 500.
+fn respond(r: Req, handler: (Req) => http.Resp): [int] = encode(r, handler(r))
 
 // The response for a request that couldn't be parsed.
 fn failure(e: http.wire.ReqErr): str {
@@ -412,11 +456,44 @@ test "responses: helpers, error pages and bad handler output" {
   assert html(200, "<p>").headers["content-type"] == "text/html; charset=utf-8"
   assert failure(BadVersion("HTTP/2.0")).starts_with("HTTP/1.1 505 HTTP Version Not Supported\r\n")
   let r = request("GET", "/", {}, "")
-  let out = respond(r, _ => http.Resp { status: 200, headers: {"X": "a\nb"}, body: "" })
+  let out = str.from_utf8(
+    respond(r, _ => http.Resp { status: 200, headers: {"X": "a\nb"}, body: "" }),
+  )!
   assert out.starts_with("HTTP/1.1 500 Internal Server Error\r\n")
   assert out.ends_with("bad response: bad header: X")
-  let head = respond(request("HEAD", "/", {}, ""), _ => text(200, "four"))
+  let head = str.from_utf8(respond(request("HEAD", "/", {}, ""), _ => text(200, "four")))!
   assert head.ends_with("Content-Length: 4\r\nConnection: close\r\n\r\n")
+}
+
+test "gzip: text bodies of GZIP_MIN bytes or more, for clients that accept it" {
+  let big = "<p>hello</p>".repeat(200)
+  let gz = {"accept-encoding": "gzip, deflate, br"}
+  let r = request("GET", "/", gz, "")
+  let out = respond(r, _ => html(200, big))
+  let text_of = (b: [int]) => str.from_utf8(b) else "(binary)"
+  let blank = [13, 10, 13, 10]
+  var at = 0
+  while out[at..at + 4] != blank { at += 1 }
+  let head = text_of(out[0..at])
+  assert head.contains("content-encoding: gzip") && head.contains("vary: accept-encoding")
+  let body = out[at + 4..out.len()]
+  assert head.contains("Content-Length: {body.len()}")
+  assert body.len() < big.byte_len() / 4
+  assert text_of(compress.gunzip(body)!) == big
+  // not: small, not accepted, refused with q=0, not text, already encoded, a 204
+  let plain = (r: Req, resp: http.Resp) => !gzips(r, resp)
+  assert plain(r, html(200, "<p>small</p>"))
+  assert plain(request("GET", "/", {}, ""), html(200, big))
+  assert plain(request("GET", "/", {"accept-encoding": "gzip;q=0, br"}, ""), html(200, big))
+  assert plain(r, http.Resp { status: 200, headers: {"content-type": "image/png"}, body: big })
+  assert plain(r, http.Resp {
+    status: 200,
+    headers: {"content-type": "text/html", "Content-Encoding": "identity"},
+    body: big,
+  })
+  assert plain(r, http.Resp { status: 204, headers: {"content-type": "text/html"}, body: big })
+  assert gzips(r, reply(200, ["x".repeat(2000)]))
+  assert gzips(request("GET", "/", {"accept-encoding": "*"}, ""), text(200, big))
 }
 
 struct User { name: str, age: int }

@@ -456,6 +456,23 @@ pub fn encode_response(status: int, headers: {str: str}, body: str, head_req: bo
   out
 }
 
+/// `encode_response` with a body of bytes (a gzipped one, say): the same head, then `body`.
+pub fn encode_response_bytes(
+  status: int,
+  headers: {str: str},
+  body: [int],
+  head_req: bool,
+): [int]! {
+  if status < 100 || status > 999 { fail("bad status: {status}") }
+  var out = head_start(status, headers)?
+  let bodiless = status < 200 || status == 204 || status == 304
+  if !bodiless { out.push_line("Content-Length", str(body.len())) }
+  out += "Connection: close\r\n\r\n"
+  var bytes = out.bytes()
+  if !(bodiless || head_req) { bytes += body }
+  bytes
+}
+
 // The status line and the caller's header lines (without the framing ones).
 fn head_start(status: int, headers: {str: str}): str! {
   var out = "HTTP/1.1 "

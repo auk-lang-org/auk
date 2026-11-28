@@ -2,7 +2,7 @@
 
 An HTTP/1.1 client and server built on core `net`. The client uses `net.tcp` for `http://` and `net.tls` for `https://`. It makes one request per connection, follows up to 5 redirects, and reads `Content-Length`, chunked and read-until-close bodies. The server (`http.server`) runs on `net.listen`: it serves one connection at a time, handles one request per connection, and routes with Auk's clause patterns.
 
-**Effects:** `net`. **Dependencies:** `json` and `url` (which brings in `encoding`); none of them use effects. To call `json.*` yourself, as below, add it as a direct dependency too: `raft add json`.
+**Effects:** `net`. **Dependencies:** `compress`, `json` and `url` (which brings in `encoding`); none of them use effects. To call `json.*` yourself, as below, add it as a direct dependency too: `raft add json`.
 
 ## Client
 ```
@@ -83,6 +83,7 @@ The server works like this:
 - **Bodies.** It reads `Content-Length` and chunked request bodies (chunk extensions and trailers are ignored), and answers `Expect: 100-continue`.
 - **Closing.** Every response carries `Content-Length` and `Connection: close`, and the server then closes the connection. There is no keep-alive or pipelining.
 - **HEAD and bodiless statuses.** A HEAD response gets its `Content-Length` but no body. 1xx, 204 and 304 responses have neither.
+- **Compression.** A text response (`text/*`, JavaScript, JSON, XML or SVG) of at least `GZIP_MIN` (1024) bytes is gzipped (with `compress`) when the request's `Accept-Encoding` allows gzip. It gets `Content-Encoding: gzip` and `Vary: Accept-Encoding`. A handler that sets `Content-Encoding` itself (`identity` to opt out) is left alone. `gzips(req, resp): bool` says whether a response will be. Streams aren't compressed.
 - **Malformed requests.** These get an error response and never reach the handler:
   - 400 for bad syntax, a missing `Host` on HTTP/1.1, a target that isn't strict RFC 3986, or a body that isn't UTF-8
   - 413 for a body over 16 MiB (`http.wire.MAX_BODY`)
@@ -99,13 +100,13 @@ These are public, so you can test or reuse them:
 - `http.wire`, the server side:
   - `decode_request(bytes): Got!ReqErr`, where `Got { More(need, cont), Done(method, target, headers, body) }`
   - `struct Progress`, `progress(): Progress` and `decode_request(bytes, &p): Got!ReqErr` handle a request that arrives in pieces. Pass the same `Progress` after every read, with `bytes` holding everything read so far (it may only grow). Each call picks up where the last one stopped, so reading a request takes time linear in its size, not quadratic. The results are the same as `decode_request(bytes)`. `http.server` reads every request this way (see `src/server.auk`).
-  - `encode_response(status, headers, body, head_req): str!`
+  - `encode_response(status, headers, body, head_req): str!`, and `encode_response_bytes(status, headers, body: [int], head_req): [int]!` for a body of bytes
   - `ReqErr { BadRequest(why), TooLarge, HeadTooLarge, NotImplemented(why), BadVersion(version) }`, with `status(e)` and `message(e)`
   - `reason(status): str`
 
 ## Limits in 0.1
 - Bodies must be UTF-8 text.
-- There is no keep-alive, compression or proxy support.
+- There is no keep-alive or proxy support. The server gzips responses (see above), but the client doesn't ask for or decode compressed ones.
 - URLs can't carry credentials.
 - The server runs one connection at a time. A slow client holds up the others, and there are no timeouts yet: core has no `timeout` (see design/package-list.md §6, gap 8).
 - A handler that panics stops the server.
