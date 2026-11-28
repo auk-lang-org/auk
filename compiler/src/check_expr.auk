@@ -1523,7 +1523,9 @@ pub fn cx_can_unify_param(c: var check.Checker, f: int, p: types.Ty, t: types.Ty
 }
 
 /// The modules searched for a dot call on a value of type `t`: the current module, the
-/// module that defines `t`, then core.
+/// module that defines `t`, the root modules of the current package's direct dependencies (by
+/// name), then core. So `resp.flash(..)` reaches `splash.flash` in a project that depends on
+/// `splash`, though `http.Resp` is `http`'s type.
 pub fn method_tiers(c: check.Checker, t: types.Ty): [int] {
   let m = c.cur_module()
   var tiers = [m]
@@ -1537,6 +1539,11 @@ pub fn method_tiers(c: check.Checker, t: types.Ty): [int] {
       none => {}
     }
     _ => {}
+  }
+  let pkg = c.prog.pkgs[c.prog.mods[m].pkg]
+  for name in pkg.deps.keys().sort() {
+    let root = c.prog.pkgs[pkg.deps[name]].root
+    if !tiers.contains(root) { tiers.push(root) }
   }
   let core = c.prog.core_root
   if !tiers.contains(core) { tiers.push(core) }

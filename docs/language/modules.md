@@ -54,7 +54,11 @@ The first segment of a path is one of:
 3. a core module (`fs`, `net`, `time`, ...).
 
 Dot calls are what keep paths rare in practice: `r.area()` finds the function through the type
-of `r`, wherever it was defined.
+of `r`, wherever it was defined. `x.f(..)` looks for a function `f` whose first parameter takes
+`x`, in turn: in the current module, in the module that defines `x`'s type, in the root modules
+of the project's direct dependencies (by name), then in core. The first place with one wins. So
+in a project that depends on `splash`, `resp.flash("Saved")` calls `splash.flash`, though the
+response's type, `http.Resp`, comes from `http`.
 
 ## Visibility
 

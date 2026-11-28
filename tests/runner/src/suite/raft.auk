@@ -11,6 +11,7 @@ pub fn tests(): [t.Test] uses env, fs, ffi, time = [
   t.test("remove_dep", remove_dep),
   t.test("install_existing_manifest_and_list", install_existing_manifest_and_list),
   t.test("path_dependency", path_dependency),
+  t.test("dot_calls_reach_direct_dependencies", dot_calls_reach_direct_dependencies),
   t.test("effects_violation", effects_violation),
   t.test("checksum_mismatch", checksum_mismatch),
   t.test("unknown_package", unknown_package),
@@ -173,6 +174,30 @@ fn path_dependency() uses env, fs, ffi, time {
   )
   let err = fails(dir, ["add", "nowhere", "--path", "../nowhere"])
   assert err == "error: no raft.toml in ../nowhere (app -> nowhere)\n"
+  t.rm_rf(d)
+}
+
+/// A dot call on a type from one package finds a function for it in another package the
+/// project depends on directly (`resp.flash(..)`: `http.Resp`, `splash.flash`).
+fn dot_calls_reach_direct_dependencies() uses env, fs, ffi, time {
+  let (d, dir) = app("dot_calls_reach_direct_dependencies")
+  let _ = ok(d, ["new", "geo", "--lib"])
+  t.write(paths.join(d, "geo/src/lib.auk"), "pub struct P {{ x: int }}\npub fn p(x: int): P = P {{ x }}\n")
+  let _ = ok(d, ["new", "ext", "--lib"])
+  t.write(paths.join(d, "ext/raft.toml"), read(paths.join(d, "ext/raft.toml")) + "geo = {{ path = \"../geo\" }}\n")
+  t.write(
+    paths.join(d, "ext/src/lib.auk"),
+    "pub fn make(x: int): geo.P = geo.p(x)\npub fn twice(p: geo.P): int = p.x * 2\npub fn label(p: geo.P): str = \"ext\"\n",
+  )
+  // the app depends on ext only: geo's type reaches it through ext
+  let _ = ok(dir, ["add", "ext", "--path", "../ext"])
+  t.write(
+    paths.join(dir, "src/main.auk"),
+    "fn label(n: int): str = \"mine {{n}}\"\n\nfn main() {{\n  let p = ext.make(21)\n  print(p.twice())\n  print(p.label())\n  print(label(1))\n}}\n",
+  )
+  let o = t.auk().args(["run", "src/main.auk"]).cwd(dir).output()
+  t.check(o.success(), o.stderr)
+  assert o.stdout == "42\next\nmine 1\n"
   t.rm_rf(d)
 }
 
