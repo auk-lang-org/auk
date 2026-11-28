@@ -681,11 +681,13 @@ pub fn cli(cx: resolve.Sources, args: [str]): int uses fs, env, proc, time, ffi 
       err(_) => none
     }
     if code == some(RESTART) { continue }
+    // the times before the message: a change saved as soon as it shows (or between) still counts
+    let now = snapshot(last)
     note(match code {
       some(c) => "the program exited with {c}; waiting for a change to start it again"
       none => "the program was killed; waiting for a change to start it again"
     })
-    wait_change(snapshot(last))
+    wait_change(now)
   }
   0
 }
