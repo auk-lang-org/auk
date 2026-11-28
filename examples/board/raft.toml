@@ -1,0 +1,10 @@
+[package]
+name = "board"
+version = "0.1.0"
+effects = ["net", "time", "env", "fs"]
+
+[deps]
+html = "^0.1"
+http = "^0.1"
+sup = "^0.1"
+splash = "^0.9"

@@ -1,0 +1,75 @@
+/* Linked from every page as /static/site.css?v=<content hash>.
+   TRY: edit and save this file while the board is open: every window restyles at its next
+   refresh, with no reload, and `auk run --live` doesn't even reload: the new ?v= does it. */
+:root { --bg: #0f1222; --panel: #191d33; --card: #232845; --line: #ffffff1a; --text: #e8eaf6; --dim: #9aa0c3; --accent: #7c8cff; }
+@media (prefers-color-scheme: light) {
+  :root { --bg: #eef0fb; --panel: #ffffff; --card: #f5f6ff; --line: #0000001a; --text: #1b1e33; --dim: #5d6285; --accent: #4f5fe0; }
+}
+body { background: radial-gradient(1200px 600px at 10% -10%, #7c8cff33, transparent), var(--bg); color: var(--text); min-height: 100vh; }
+main#splash { max-width: 72rem; }  /* (BASE_CSS comes after this file: be more specific) */
+h1 { font-size: 2.4em; margin: .2em 0 .3em; letter-spacing: -.02em; }
+h2 { font-size: .8em; text-transform: uppercase; letter-spacing: .12em; margin: 0 0 .6em; color: var(--dim); }
+.quiet { color: var(--dim); font-size: .85em; }
+button { color: inherit; }
+button.ghost { background: transparent; border-color: var(--line); }
+button.small { font-size: .75em; padding: .15em .6em; }
+button.danger { border-color: #ff6b6b88; color: #ff6b6b; }
+input, textarea, select { background: var(--card); color: inherit; border-color: var(--line); }
+
+/* the top bar: the menu (the session's), who's here, your name */
+.top { display: flex; align-items: center; gap: .8em; margin-bottom: .5em; }
+.menu { position: relative; }
+.menu ul { position: absolute; left: 0; z-index: 30; margin: .4em 0 0; padding: .4em; list-style: none; min-width: 14em;
+  background: var(--panel); border: 1px solid var(--line); border-radius: .7em; box-shadow: 0 12px 30px #0006; }
+.menu li button { width: 100%; text-align: left; border: none; background: none; }
+.menu li button:hover { background: #8883; }
+.here { display: flex; gap: .25em; flex: 1; }
+.face { width: 1.7em; height: 1.7em; border-radius: 50%; display: grid; place-items: center; font-size: .8em; font-weight: 700;
+  background: var(--who); color: #111; box-shadow: 0 0 0 2px var(--bg); }
+.me { font-size: .85em; color: var(--dim); display: flex; align-items: center; gap: .4em; }
+.me input { border-left: .35em solid var(--who); width: 8em; }
+.help { position: fixed; inset: 20% auto auto 50%; transform: translateX(-50%); z-index: 50; padding: 1em 1.4em;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 1em; box-shadow: 0 20px 60px #0008; }
+kbd { padding: .05em .4em; border: 1px solid var(--line); border-radius: .3em; font-size: .85em; }
+
+/* tabs switch in the page (splash-hide/splash-show and the class attributes) */
+.tabs { display: flex; gap: .3em; border-bottom: 1px solid var(--line); margin-bottom: 1em; }
+.tab { border: none; border-radius: .6em .6em 0 0; background: none; color: var(--dim); }
+.tab.current { background: var(--panel); color: var(--text); font-weight: 600; }
+.filter { width: 100%; box-sizing: border-box; margin-bottom: .8em; }
+
+/* the board: columns are drop targets; ok and full come from the server while you drag */
+.board { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1em; align-items: start; }
+.col { background: var(--panel); border: 1px solid var(--line); border-radius: 1em; padding: .8em; min-height: 16rem;
+  transition: box-shadow .15s, border-color .15s; }
+.col.ok { border-color: #06d6a0; box-shadow: 0 0 0 3px #06d6a044 inset; }
+.col.full { border-color: #ff6b6b; box-shadow: 0 0 0 3px #ff6b6b44 inset; }
+.col.splash-dragover:not(.ok):not(.full) { border-color: var(--accent); }
+.card { position: relative; margin: .5em 0; padding: .55em .7em; border-radius: .7em; background: var(--card);
+  border: 1px solid var(--line); box-shadow: 0 2px 6px #0003; }
+.card .title { font-weight: 500; cursor: pointer; }
+.card[splash-drag] { cursor: grab; }
+.card.open { box-shadow: 0 10px 30px #0006; border-color: var(--accent); cursor: default; }
+.card.open input, .card.open textarea { width: 100%; box-sizing: border-box; margin: .25em 0; }
+.card .row { display: flex; justify-content: space-between; margin-top: .4em; }
+.card form { display: flex; flex-wrap: wrap; gap: .4em; align-items: center; font-size: .85em; }
+.card form:not([splash-progress]) progress { display: none; }
+.files { margin: .3em 0; padding-left: 1.2em; font-size: .85em; }
+.tag { display: block; margin-top: .3em; font-size: .75em; color: #ffd166; }
+.clip { font-size: .8em; color: var(--dim); }
+.add { display: flex; gap: .4em; margin-bottom: .4em; }
+.add input { flex: 1; min-width: 0; }
+.splash-ghost { transform: rotate(2deg); }
+
+/* other people's cursors, placed by the server; the hook sends yours */
+.cursor { position: absolute; width: 0; height: 0; pointer-events: none; z-index: 20; transition: left .08s linear, top .08s linear; }
+.cursor::before { content: ""; position: absolute; border: 7px solid transparent; border-top-color: var(--who); border-left-color: var(--who); }
+.cursor span { position: absolute; left: 12px; top: 10px; padding: .05em .45em; border-radius: .4em; font-size: .7em; font-weight: 600;
+  background: var(--who); color: #111; white-space: nowrap; }
+
+.log { padding-left: 1.6em; }
+.log li { padding: .35em 0; border-bottom: 1px solid var(--line); }
+canvas { width: 100%; max-width: 640px; background: var(--panel); border-radius: 1em; border: 1px solid var(--line); }
+.boards a { font-size: 1.2em; }
+.new { display: flex; flex-wrap: wrap; gap: .5em; margin-top: 1.5em; }
+.new .splash-error { flex-basis: 100%; }
