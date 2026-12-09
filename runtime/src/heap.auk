@@ -91,9 +91,96 @@ raw struct Pool {
   /// the rest of the current chunk
   bump: raw.Ptr<u8>,
   end: raw.Ptr<u8>,
+  /// this thread's live-object count (null until its first allocation or free)
+  live: raw.Ptr<LiveSlot>,
 }
 
 raw thread var pool: Pool = Pool {}
+
+// ---- the live-object count -------------------------------------------------------------------
+//
+// Objects allocated minus objects freed (and made immortal), for the leak check. One shared
+// atomic counter made every allocation of every thread fight over one cache line: eight tasks
+// allocating at once ran slower than one. So each thread counts in a slot of its own (plain
+// loads and stores, its counter alone on its cache line), on a list the total sums under a
+// lock; a task thread's slot is folded into live_done when it ends. A thread that ends some
+// other way keeps its slot on the list (and its count in the total).
+
+raw struct LiveSlot {
+  pad0: [i64; 8],
+  /// written only by the slot's thread (relaxed: the total reads it from another)
+  n: i64,
+  next: raw.Ptr<LiveSlot>,
+  prev: raw.Ptr<LiveSlot>,
+  pad1: [i64; 5],
+}
+
+raw assert raw.size_of<LiveSlot>() == 128
+
+/// The slots of threads still counting, and the counts of those that ended (under live_lock).
+raw var live_head: raw.Ptr<LiveSlot> = raw.null()
+raw var live_done: i64 = 0
+raw var live_lock: cfacts.PthreadMutex = cfacts.PTHREAD_MUTEX_INITIALIZER
+
+/// Add d to this thread's count (p: its pool).
+fn live_add(p: raw.Ptr<Pool>, d: i64) uses raw, ffi {
+  var s = p.live
+  if !raw.likely(!s.is_null()) {
+    s = live_register(p)
+  }
+  let n = raw.field_addr(s, .n)
+  raw.atomic_store(n, raw.atomic_load(n, raw.Order.Relaxed) + d, raw.Order.Relaxed)
+}
+
+fn live_register(p: raw.Ptr<Pool>): raw.Ptr<LiveSlot> uses raw, ffi {
+  let s: raw.Ptr<LiveSlot> = raw.cast(rc.auk__xcalloc(1, raw.size_of<LiveSlot>()))
+  let _ = pthread_mutex_lock(raw.addr_of(&live_lock))
+  s.next = live_head
+  if !live_head.is_null() {
+    live_head.prev = s
+  }
+  live_head = s
+  let _ = pthread_mutex_unlock(raw.addr_of(&live_lock))
+  p.live = s
+  s
+}
+
+/// This thread's count goes to live_done and its slot away (it is ending).
+fn live_fold(p: raw.Ptr<Pool>) uses raw, ffi {
+  let s = p.live
+  if s.is_null() {
+    return
+  }
+  let _ = pthread_mutex_lock(raw.addr_of(&live_lock))
+  live_done += s.n
+  if s.prev.is_null() {
+    live_head = s.next
+  } else {
+    s.prev.next = s.next
+  }
+  if !s.next.is_null() {
+    s.next.prev = s.prev
+  }
+  let _ = pthread_mutex_unlock(raw.addr_of(&live_lock))
+  raw.free(s)
+  p.live = raw.null()
+}
+
+/// The live objects of every thread.
+pub export fn auk__live_total(): i64 uses raw, ffi {
+  let _ = pthread_mutex_lock(raw.addr_of(&live_lock))
+  var n = live_done
+  var s = live_head
+  while !s.is_null() {
+    n += raw.atomic_load(raw.field_addr(s, .n), raw.Order.Relaxed)
+    s = s.next
+  }
+  let _ = pthread_mutex_unlock(raw.addr_of(&live_lock))
+  n
+}
+
+/// One object fewer live (made immortal: never freed, so not a leak).
+pub export fn auk__live_dec() uses raw, ffi = live_add(raw.addr_of(&pool), -1)
 
 /// The free blocks of threads that have ended, by class (under spill_lock); spill_n counts the
 /// classes with any, read without the lock to skip it when there are none.
@@ -275,7 +362,12 @@ pub export fn auk__heap_thread_end() uses raw, ffi {
   let _ = pthread_mutex_unlock(raw.addr_of(&spill_lock))
   p.bump = raw.null()
   p.end = raw.null()
+  live_fold(p)
 }
+
+/// The live-object count of a thread that is about to end, or to be waited on (a task, before
+/// it says it is done): folded into the total, so a count taken after the wait has it.
+pub export fn auk__live_thread_end() uses raw, ffi = live_fold(raw.addr_of(&pool))
 
 /// The header of the object whose Link is l.
 fn header_of(l: raw.Ptr<Link>): raw.Ptr<abi.Header> uses raw = raw.cast(raw.cast<u8>(l).offset(raw.size_of<Link>()))
@@ -370,7 +462,9 @@ pub export fn auk__heap_alloc_nz(size: usize, kind: u32): raw.Ptr<abi.Header> us
 
 fn alloc_in(size: usize, kind: u32, zero: bool): raw.Ptr<abi.Header> uses raw, ffi {
   let handle = abi.is_handle(kind)
-  let hp: raw.Ptr<Heap> = if handle { raw.null() } else { raw.addr_of(&pool).heap }
+  let p = raw.addr_of(&pool)
+  live_add(p, 1)
+  let hp: raw.Ptr<Heap> = if handle { raw.null() } else { p.heap }
   var c: i64 = 0
   if hp.is_null() {
     let h: raw.Ptr<abi.Header> = raw.cast(block_alloc(size, raw.addr_of(&c), zero || handle))
@@ -399,6 +493,7 @@ fn alloc_in(size: usize, kind: u32, zero: bool): raw.Ptr<abi.Header> uses raw, f
 
 /// Free an object's memory (taking it off its heap's list).
 pub export fn auk__heap_free(h: raw.Ptr<abi.Header>) uses raw, ffi {
+  live_add(raw.addr_of(&pool), -1)
   let c = class_of(h)
   if (h.flags & abi.TRACKED) == 0 {
     block_free(raw.cast(h), c)

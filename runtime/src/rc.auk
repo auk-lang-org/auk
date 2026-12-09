@@ -50,17 +50,16 @@ extern fn c_atan2(y: float, x: float): float = "double atan2(double, double)"
 
 // ---- allocation & leak counter ------------------------------------------------------------
 
-raw var live_objects: i64 = 0
-
-export fn auk_live_objects(): i64 uses raw = raw.atomic_load(raw.addr_of(&live_objects), raw.Order.SeqCst)
+/// Counted per thread by heap.auk (auk__heap_alloc adds one, auk__heap_free takes one away).
+export fn auk_live_objects(): i64 uses raw, ffi = heap.auk__live_total()
 
 /// The live objects that aren't the program's: a compiler written in Auk runs the programs it
 /// compiles in its own process, where its own objects stay live, so it marks them just before
 /// calling the program's entry point, and the leak check counts from there.
 raw var leak_baseline: i64 = 0
 
-export fn auk_leak_baseline() uses raw {
-  raw.atomic_store(raw.addr_of(&leak_baseline), raw.atomic_load(raw.addr_of(&live_objects), raw.Order.SeqCst), raw.Order.SeqCst)
+export fn auk_leak_baseline() uses raw, ffi {
+  raw.atomic_store(raw.addr_of(&leak_baseline), auk_live_objects(), raw.Order.SeqCst)
   raw.atomic_store(raw.addr_of(&cow_baseline), raw.atomic_load(raw.addr_of(&cow_copies), raw.Order.SeqCst), raw.Order.SeqCst)
 }
 
@@ -121,7 +120,6 @@ pub export fn auk__xrealloc(p: raw.Ptr<()>, n: usize): raw.Ptr<()> uses raw, ffi
 pub export fn auk__alloc(size: usize, kind: u32): raw.Ptr<()> uses raw, ffi {
   let h = heap.auk__heap_alloc(size, kind)
   raw.atomic_store(raw.field_addr(h, .rc), 1, raw.Order.Relaxed)
-  let _ = raw.atomic_add(raw.addr_of(&live_objects), 1, raw.Order.Relaxed)
   raw.cast(h)
 }
 
@@ -129,17 +127,15 @@ pub export fn auk__alloc(size: usize, kind: u32): raw.Ptr<()> uses raw, ffi {
 pub export fn auk__alloc_nz(size: usize, kind: u32): raw.Ptr<()> uses raw, ffi {
   let h = heap.auk__heap_alloc_nz(size, kind)
   raw.atomic_store(raw.field_addr(h, .rc), 1, raw.Order.Relaxed)
-  let _ = raw.atomic_add(raw.addr_of(&live_objects), 1, raw.Order.Relaxed)
   raw.cast(h)
 }
 
 /// Free the object memory itself (and update the live counter).
 pub export fn auk__free_obj(p: raw.Ptr<()>) uses raw, ffi {
-  let _ = raw.atomic_sub(raw.addr_of(&live_objects), 1, raw.Order.Relaxed)
   heap.auk__heap_free(raw.cast(p))
 }
 
-pub export fn auk__make_immortal(p: raw.Ptr<()>) uses raw {
+pub export fn auk__make_immortal(p: raw.Ptr<()>) uses raw, ffi {
   if p.is_null() {
     return
   }
@@ -149,10 +145,10 @@ pub export fn auk__make_immortal(p: raw.Ptr<()>) uses raw {
   }
   // INT64_MIN / 2
   raw.atomic_store(raw.field_addr(h, .rc), -4611686018427387904, raw.Order.SeqCst)
-  let _ = raw.atomic_sub(raw.addr_of(&live_objects), 1, raw.Order.Relaxed)
+  heap.auk__live_dec()
 }
 
-export fn auk_make_immortal(p: raw.Ptr<()>) uses raw = auk__make_immortal(p)
+export fn auk_make_immortal(p: raw.Ptr<()>) uses raw, ffi = auk__make_immortal(p)
 
 raw var cleanup_lock: cfacts.PthreadMutex = cfacts.PTHREAD_MUTEX_INITIALIZER
 /// The cleanup function (a `void (*)(void)`, NULL when none), under cleanup_lock.

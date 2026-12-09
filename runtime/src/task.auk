@@ -281,6 +281,7 @@ fn task_entry(p: raw.Ptr<()>): raw.Ptr<()> uses raw, ffi {
     t.nkids = 0
   }
   running_remove(t)
+  heap.auk__live_thread_end()
   lock_state()
   raw.atomic_store(raw.cast<u8>(raw.field_addr(t, .done)), 1, raw.Order.SeqCst)
   if is_cancelled(t) {

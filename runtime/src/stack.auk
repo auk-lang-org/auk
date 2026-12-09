@@ -278,6 +278,7 @@ fn big_entry(p: raw.Ptr<()>): raw.Ptr<()> uses raw, ffi {
   auk__stack_thread_begin()
   let f = r.f
   f(r.arg)
+  heap.auk__live_thread_end()
   auk__stack_thread_end()
   raw.null()
 }
