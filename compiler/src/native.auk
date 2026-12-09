@@ -250,14 +250,19 @@ fn linux_interp(): str! uses fs, ffi {
   elf_interp("/bin/sh") else fail("error: linking: cannot find the dynamic linker ({abi})\n")
 }
 
-/// The linker: LLVM's `ld.lld` (from LLVM's bin directory, else the PATH), else GNU `ld`.
+/// The linker: LLVM's `ld.lld` (from LLVM's bin directory, else the PATH, else Debian's
+/// `ld.lld-23` or /usr/lib/llvm-23/bin: Debian's libLLVM is in /usr/lib/<multiarch>, so LLVM's
+/// bin directory isn't found from it, and `lld-23` puts no `ld.lld` on the PATH), else GNU `ld`.
 fn linux_linker(): str! uses fs, env, ffi {
   let lld = llvm_tool("ld.lld")
   if lld.contains("/") { return lld }
-  match on_path("ld.lld") {
-    some(p) => return p
-    none => {}
+  for name in ["ld.lld", "ld.lld-23"] {
+    match on_path(name) {
+      some(p) => return p
+      none => {}
+    }
   }
+  if paths.is_file("/usr/lib/llvm-23/bin/ld.lld") { return "/usr/lib/llvm-23/bin/ld.lld" }
   match on_path("ld") {
     some(p) => p
     none =>
