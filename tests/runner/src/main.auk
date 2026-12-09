@@ -205,10 +205,11 @@ fn find_root(): str? uses fs, ffi {
 }
 
 /// `raft install` in examples/ and in the packages with dependencies that tests/check.rs and
-/// tests/run.rs install (their `setup`): http, url, log, splash, term, pdf and pg (the corpus needs
-/// all of them; packages_next installs pg too, but runs alongside, so it can't be relied on).
+/// tests/run.rs install (their `setup`): http, url, log, splash, term, pdf, pg and splash_pg (the
+/// corpus needs all of them; packages_next installs pg too, but runs alongside, so it can't be
+/// relied on).
 fn setup() uses env, fs, ffi, time {
-  for dir in ["examples", "packages/http", "packages/url", "packages/log", "packages/splash", "packages/term", "packages/pdf", "packages/pg"] {
+  for dir in ["examples", "packages/http", "packages/url", "packages/log", "packages/splash", "packages/term", "packages/pdf", "packages/pg", "packages/splash_pg"] {
     t.install(dir)
   }
 }
