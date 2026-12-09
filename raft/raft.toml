@@ -1,4 +1,4 @@
 [package]
 name = "raft"
-version = "1.0.1"
+version = "1.0.2"
 effects = ["fs", "net", "env", "ffi"]

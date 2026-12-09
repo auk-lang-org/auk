@@ -41,7 +41,7 @@ Install the latest release (macOS arm64, Linux arm64 and x86-64) into `~/.auk/bi
 curl -fsSL https://auk-lang.org/install.sh | sh
 ```
 
-(`AUK_VERSION=1.0.1` picks a release, `AUK_INSTALL=<dir>` the place.) Or build from source.
+(`AUK_VERSION=1.0.2` picks a release, `AUK_INSTALL=<dir>` the place.) Or build from source.
 
 Requires LLVM 23 (`brew install llvm@23` on macOS; `llvm-23-dev` and `lld-23` from
 apt.llvm.org on Linux) and the system linker: Apple's `ld` and the macOS SDK (the Command Line
